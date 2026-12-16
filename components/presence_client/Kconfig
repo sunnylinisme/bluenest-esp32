@@ -1,0 +1,6 @@
+menu "BLE presence"
+config PRESENCE_SETUP_GPIO
+    int "Setup button GPIO"
+    default 39
+    range 0 48
+endmenu

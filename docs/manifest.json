@@ -1,0 +1,16 @@
+{
+  "name": "BlueNest",
+  "version": "0.6.6",
+  "home_assistant_domain": "mqtt",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32",
+      "parts": [
+        { "path": "firmware/bluenest-0.6.6.bootloader.bin", "offset": 4096 },
+        { "path": "firmware/bluenest-0.6.6.partitions.bin", "offset": 32768 },
+        { "path": "firmware/bluenest-0.6.6.app.bin", "offset": 65536 }
+      ]
+    }
+  ]
+}

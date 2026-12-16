@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6f8">
+  <title>BlueNest 設定</title>
+  <link rel="stylesheet" href="/portal.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="hero">
+      <p class="eyebrow">ESP32 · BLUENEST</p>
+      <h1>BlueNest</h1>
+      <p class="hero-copy">以藍牙連線判斷每支手機是否在家，透過 MQTT 同步到 Home Assistant。</p>
+      <div class="device-line">
+        <span class="device-mark" aria-hidden="true"></span>
+        <span id="device-name">正在讀取裝置資訊</span>
+      </div>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+    </header>
+
+    <section class="panel status-panel" aria-labelledby="status-title">
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">目前狀態</p>
+          <h2 id="status-title">連線狀態</h2>
+        </div>
+        <button class="button button-quiet button-compact" id="refresh-status" type="button">重新整理</button>
+      </div>
+
+      <div id="status" class="status-grid" aria-live="polite">
+        <article class="status-tile" id="status-wifi" data-state="neutral">
+          <span class="status-dot" aria-hidden="true"></span>
+          <div>
+            <span class="status-label">Wi-Fi</span>
+            <strong id="status-wifi-value">確認中</strong>
+            <small id="status-wifi-detail">正在讀取網路狀態</small>
+          </div>
+        </article>
+        <article class="status-tile" id="status-mqtt" data-state="neutral">
+          <span class="status-dot" aria-hidden="true"></span>
+          <div>
+            <span class="status-label">MQTT 伺服器</span>
+            <strong id="status-mqtt-value">確認中</strong>
+            <small id="status-mqtt-detail">正在讀取 MQTT 狀態</small>
+          </div>
+        </article>
+        <article class="status-tile" id="status-ble" data-state="neutral">
+          <span class="status-dot" aria-hidden="true"></span>
+          <div>
+            <span class="status-label">iPhone</span>
+            <strong id="status-ble-value">確認中</strong>
+            <small id="status-ble-detail">正在讀取藍牙狀態</small>
+          </div>
+        </article>
+        <article class="status-tile" id="status-home" data-state="neutral">
+          <span class="status-dot" aria-hidden="true"></span>
+          <div>
+            <span class="status-label">目前在家</span>
+            <strong id="status-home-value">確認中</strong>
+            <small id="status-home-detail">正在確認手機狀態</small>
+          </div>
+        </article>
+      </div>
+
+    </section>
+
+    <section class="panel" aria-labelledby="phones-title">
+      <div class="section-heading">
+        <div><p class="section-kicker">手機管理</p><h2 id="phones-title">在家／離家狀態</h2></div>
+        <span id="phone-count" class="step-badge">讀取中</span>
+      </div>
+      <p class="presence-note">每支手機獨立顯示於 HA。藍牙連線成功即判定在家；斷線持續超過設定時間才判定離家，不需要分享系統通知。</p>
+      <div id="phone-list" aria-live="polite"><p>正在讀取手機清單…</p></div>
+      <div class="presence-delay">
+        <label for="away-delay">離家延遲（秒）</label>
+        <input id="away-delay" type="number" min="1" max="3600" value="120" inputmode="numeric">
+        <button class="button button-secondary" id="save-delay" type="button">儲存延遲</button>
+      </div>
+      <div class="form-note"><span aria-hidden="true">i</span><p>新增手機不會清除原有配對。請逐支配對；完成後可在上方修改名稱。剛開機尚未連回的手機會暫時顯示「確認中」。</p></div>
+      <div class="ble-enroll-actions">
+        <div id="ble-enroll-code" class="ble-enroll-code" role="status" aria-live="polite" hidden>
+          <span>iPhone 固定配對碼</span><strong id="ble-enroll-code-value">123456</strong>
+          <small>在 iPhone「設定 → 藍牙」選取本裝置並輸入配對碼。</small>
+        </div>
+        <button class="button button-primary" id="start-enrollment" type="button">新增手機配對</button>
+      </div>
+      <p id="ble-guidance" class="presence-note">既有手機會自動重新連線，不用重新配對。</p>
+    </section>
+
+    <form id="mqtt-config" class="panel setup-form">
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">必要設定</p>
+          <h2>網路與 MQTT</h2>
+        </div>
+        <span class="step-badge">一次儲存</span>
+      </div>
+
+      <section id="wifi-config" class="form-section" aria-labelledby="wifi-title">
+        <div class="form-section-heading">
+          <span class="step-number" aria-hidden="true">1</span>
+          <div>
+            <h3 id="wifi-title">選擇 Wi-Fi</h3>
+            <p>請選擇要連線的 2.4 GHz Wi-Fi。</p>
+          </div>
+        </div>
+
+        <div class="scan-row">
+          <div class="field">
+            <label for="wifi-ssid">掃描到的網路</label>
+            <select id="wifi-ssid">
+              <option value="">請先掃描 Wi-Fi</option>
+            </select>
+          </div>
+          <button class="button button-secondary scan-button" type="button" id="scan-wifi">掃描 Wi-Fi</button>
+        </div>
+
+        <div class="field">
+          <label for="wifi-ssid-manual">手動輸入 <span class="optional">選填</span></label>
+          <input id="wifi-ssid-manual" maxlength="32" placeholder="不在清單中時，請輸入 SSID" autocomplete="off">
+          <small>手動輸入的 SSID 優先於掃描清單。</small>
+        </div>
+
+        <div class="field">
+          <label for="wifi-password">Wi-Fi 密碼</label>
+          <input id="wifi-password" type="password" maxlength="64" autocomplete="new-password" placeholder="請輸入密碼">
+          <small id="wifi-password-help">無密碼的網路請留空。</small>
+        </div>
+      </section>
+
+      <section class="form-section" aria-labelledby="mqtt-title">
+        <div class="form-section-heading">
+          <span class="step-number" aria-hidden="true">2</span>
+          <div>
+            <h3 id="mqtt-title">MQTT 伺服器</h3>
+            <p>請輸入 Home Assistant 使用的 MQTT 伺服器資訊。</p>
+          </div>
+        </div>
+
+        <div class="field-grid host-grid">
+          <div class="field">
+            <label for="mqtt-host">伺服器位址</label>
+            <input id="mqtt-host" required maxlength="128" placeholder="例如：192.168.0.10" inputmode="url" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="mqtt-port">連接埠</label>
+            <input id="mqtt-port" type="number" min="1" max="65535" value="1883" inputmode="numeric">
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="mqtt-username">使用者名稱 <span class="optional">選填</span></label>
+            <input id="mqtt-username" maxlength="128" autocomplete="username">
+          </div>
+          <div class="field">
+            <label for="mqtt-password">密碼 <span class="optional">選填</span></label>
+            <input id="mqtt-password" type="password" maxlength="256" autocomplete="new-password">
+            <small id="mqtt-password-help">MQTT 伺服器不需密碼時請留空。</small>
+          </div>
+        </div>
+
+        <details id="advanced-mqtt" class="disclosure">
+          <summary>
+            <span>
+              <strong>進階 MQTT 設定</strong>
+              <small>已自動填入建議值</small>
+            </span>
+            <span class="summary-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="disclosure-body">
+            <div class="field">
+              <div class="label-row">
+                <label for="mqtt-client-id">用戶端識別碼（Client ID）</label>
+                <span class="recommended">建議值</span>
+              </div>
+              <input id="mqtt-client-id" class="machine-value" required maxlength="64" autocomplete="off">
+              <small id="mqtt-client-id-help">這台裝置在 MQTT 中使用的唯一識別名稱。</small>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="mqtt-base-topic">主題前綴（Base topic）</label>
+                <span class="recommended">建議值</span>
+              </div>
+              <input id="mqtt-base-topic" class="machine-value" required maxlength="128" autocomplete="off">
+              <small id="mqtt-base-topic-help">發布裝置與手機狀態的 MQTT 主題路徑。</small>
+            </div>
+
+            <label class="check-row" for="mqtt-tls">
+              <input id="mqtt-tls" type="checkbox">
+              <span>
+                <strong>TLS 加密連線</strong>
+                <small>僅在 MQTT 伺服器支援 TLS 時開啟。</small>
+              </span>
+            </label>
+
+            <div class="field" id="mqtt-ca-field" hidden>
+              <label for="mqtt-ca">CA 憑證（PEM）</label>
+              <textarea id="mqtt-ca" rows="7" maxlength="4096" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+              <small id="mqtt-ca-help">開啟 TLS 時需要 CA 憑證。</small>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <div class="form-note">
+        <span aria-hidden="true">i</span>
+        <p>密碼與憑證留空時，會保留已儲存的內容。若變更曾成功連線的 MQTT 伺服器位址或連接埠，必須重新輸入 MQTT 密碼。</p>
+      </div>
+
+      <div class="form-actions">
+        <button class="button button-primary" id="save-connect" type="submit">儲存並連線</button>
+        <button class="button button-secondary" id="mqtt-test" type="button">測試 MQTT 連線</button>
+      </div>
+    </form>
+
+
+
+    <details id="device-management" class="panel disclosure management">
+      <summary>
+        <span>
+          <strong>裝置管理</strong>
+          <small>重新啟動、重設網路設定、完整重置</small>
+        </span>
+        <span class="summary-chevron" aria-hidden="true"></span>
+      </summary>
+      <div class="disclosure-body management-body">
+        <section class="management-item">
+          <div>
+            <h3>重新啟動裝置</h3>
+            <p>保留已儲存的 Wi-Fi、MQTT 與 iPhone 配對。</p>
+          </div>
+          <button class="button button-secondary" id="restart" type="button">重新啟動</button>
+        </section>
+
+
+
+        <section class="management-item danger-zone">
+          <div>
+            <h3>重設網路設定</h3>
+            <p>僅清除 Wi-Fi 與 MQTT 設定，保留 iPhone 配對。</p>
+          </div>
+          <label for="reset-confirmation">請輸入 <code>RESET PROVISIONING</code> 以確認</label>
+          <input id="reset-confirmation" autocomplete="off">
+          <button class="button button-danger" id="reset-provisioning" type="button">重設網路設定</button>
+        </section>
+
+        <section class="management-item danger-zone">
+          <div>
+            <h3>完整重置</h3>
+            <p>清除 Wi-Fi、MQTT 設定、所有手機配對與名單，並移除 HA 中本裝置的項目。完成後裝置重新啟動，回到初次設定狀態（設定 Wi-Fi：http://192.168.4.1）。</p>
+          </div>
+          <label for="reset-all-confirmation">請輸入 <code>RESET ALL DATA</code> 以確認</label>
+          <input id="reset-all-confirmation" autocomplete="off">
+          <button class="button button-danger" id="reset-all-data" type="button">完整重置</button>
+        </section>
+      </div>
+    </details>
+
+    <footer>
+      <span class="local-dot" aria-hidden="true"></span>
+      此設定頁由裝置本機提供。
+    </footer>
+  </main>
+  <script src="/portal.js"></script>
+</body>
+</html>
