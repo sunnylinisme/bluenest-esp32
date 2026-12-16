@@ -8,166 +8,228 @@
   <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
   <style>
     :root {
-      --ink: #0f1b2d;
-      --ink-2: #3b4a5f;
-      --ink-3: #6b7a8f;
-      --paper: #f4f1ea;
-      --card: #fffdf8;
-      --rule: #e2dccf;
-      --blue: #1d4ed8;
-      --blue-ink: #13348f;
-      --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+      --bg: #f3f1ec;
+      --surface: #fbfaf7;
+      --raised: #ffffff;
+      --line: rgba(24, 30, 40, .09);
+      --ink: #181e28;
+      --ink-2: #4a5260;
+      --ink-3: #7c838f;
+      --accent: #1f4fd1;
+      --accent-ink: #1a3fa6;
+      --home: #2f8a57;
+      --away: #9aa0a8;
+      --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --ease: cubic-bezier(.2, .7, .2, 1);
     }
     * { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; }
     body {
-      margin: 0;
-      background: var(--paper);
-      color: var(--ink);
-      font: 16px/1.65 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+      margin: 0; background: var(--bg); color: var(--ink);
+      font: 400 16px/1.6 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
     }
-    .wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+    a { color: var(--accent-ink); text-underline-offset: 3px; }
+    code { font-family: var(--mono); font-size: .88em; background: rgba(24,30,40,.05); padding: 2px 6px; border-radius: 4px; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 32px; }
 
-    header { padding: 72px 0 56px; border-bottom: 1px solid var(--rule); }
-    .mark { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .01em; }
-    .mark svg { flex: none; }
-    h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.15; margin: 28px 0 16px; letter-spacing: -.01em; }
-    h1 em { font-style: normal; color: var(--blue); }
-    .lede { max-width: 34em; color: var(--ink-2); font-size: 1.07rem; margin: 0; }
+    /* nav */
+    nav { display: flex; align-items: center; justify-content: space-between; height: 72px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 17px; color: var(--ink); text-decoration: none; }
+    .nav-right { display: flex; align-items: center; gap: 20px; }
+    .nav-right a { color: var(--ink-2); text-decoration: none; font-size: 14px; transition: color .15s var(--ease); }
+    .nav-right a:hover { color: var(--ink); }
+    .lang {
+      font: 500 13px/1 inherit; font-family: inherit; color: var(--ink-2); background: transparent;
+      border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer;
+      transition: background-color .15s var(--ease), color .15s var(--ease);
+    }
+    .lang:hover { background: var(--raised); color: var(--ink); }
+    .lang:focus-visible, esp-web-install-button button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-    .install { display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center;
-               margin-top: 40px; padding: 24px 28px; background: var(--card); border: 1px solid var(--rule); border-radius: 14px; }
-    .install p { margin: 0; }
-    .install .meta { font-family: var(--mono); font-size: .82rem; color: var(--ink-3); margin-top: 4px; }
+    /* hero */
+    .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; padding: 56px 0 96px; }
+    h1 { font-size: 48px; line-height: 1.18; font-weight: 600; letter-spacing: -.01em; margin: 0 0 20px; }
+    h1 em { font-style: normal; color: var(--accent); }
+    h1 .nw { white-space: nowrap; }
+    .lede { font-size: 18px; color: var(--ink-2); margin: 0 0 32px; max-width: 30em; }
+    .cta { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
     esp-web-install-button button {
-      font: 600 1rem/1 inherit; font-family: inherit; color: #fff; background: var(--blue);
-      border: 0; border-radius: 10px; padding: 14px 26px; cursor: pointer; white-space: nowrap;
+      font: 500 16px/1 inherit; font-family: inherit; color: #fff; background: var(--accent);
+      border: 0; border-radius: 10px; padding: 16px 24px; cursor: pointer;
+      transition: background-color .15s var(--ease), transform .1s var(--ease);
     }
-    esp-web-install-button button:hover { background: var(--blue-ink); }
-    .unsupported { color: #9a3412; font-size: .92rem; }
+    esp-web-install-button button:hover { background: var(--accent-ink); }
+    esp-web-install-button button:active { transform: scale(.98); }
+    .meta { font-family: var(--mono); font-size: 13px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+    .unsupported { color: #9a4a12; font-size: 14px; }
 
-    .spec { display: grid; grid-template-columns: repeat(4, 1fr); margin: 20px 0 0; border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; background: var(--card); }
-    .spec div { padding: 14px 16px; border-left: 1px solid var(--rule); }
-    .spec div:first-child { border-left: 0; }
-    .spec dt { font-size: .75rem; color: var(--ink-3); }
-    .spec dd { margin: 2px 0 0; font-weight: 600; font-size: .95rem; }
+    /* preview: the moment */
+    .device {
+      background: var(--raised); border: 1px solid var(--line); border-radius: 16px;
+      box-shadow: 0 1px 2px rgba(24,30,40,.04), 0 12px 32px rgba(24,30,40,.07);
+      overflow: hidden;
+    }
+    .device-head { display: flex; align-items: center; gap: 12px; padding: 20px 24px; border-bottom: 1px solid var(--line); }
+    .chip {
+      width: 40px; height: 40px; border-radius: 8px; flex: none; position: relative;
+      background: linear-gradient(#2a2f37, #1d2128);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+    }
+    .chip::before { content: ""; position: absolute; inset: 9px; border-radius: 3px; background: linear-gradient(#bfc4cb, #9ea4ac); }
+    .chip::after { content: ""; position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--accent); }
+    .device-name { font-weight: 600; }
+    .device-sub { font-size: 13px; color: var(--ink-3); }
+    .device-sub span { font-family: var(--mono); }
+    .rows { list-style: none; margin: 0; padding: 8px 0; }
+    .rows li { display: grid; grid-template-columns: 1fr auto; align-items: center; height: 52px; padding: 0 24px; }
+    .rows .who { font-size: 15px; }
+    .rows .when { display: block; font-size: 12px; color: var(--ink-3); line-height: 1.3; font-variant-numeric: tabular-nums; }
+    .state { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--away); }
+    .home .dot { background: var(--home); box-shadow: 0 0 0 3px rgba(47,138,87,.14); }
+    .home .state { color: var(--ink); }
+    .device-foot { display: flex; justify-content: space-between; padding: 14px 24px; border-top: 1px solid var(--line); background: var(--surface); font-size: 13px; color: var(--ink-3); }
+    .device-foot b { font-weight: 500; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
+    /* spec strip */
+    .spec { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 0; }
+    .spec div { padding: 24px 0; }
+    .spec dt { font-size: 13px; color: var(--ink-3); }
+    .spec dd { margin: 4px 0 0; font-weight: 500; font-size: 17px; }
+
+    /* sections */
+    main section { padding: 80px 0 0; }
+    h2 { font-size: 28px; font-weight: 600; margin: 0 0 32px; }
     .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .note { padding: 16px 18px; border-radius: 12px; background: var(--card); border: 1px solid var(--rule); }
-    .note strong { display: block; margin-bottom: 4px; }
-    .note p { margin: 0; color: var(--ink-2); font-size: .93rem; }
-    .note.caution { border-color: #e9c9a6; background: #fdf4ea; }
+    .note { padding: 24px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+    .note strong { display: block; font-weight: 600; margin-bottom: 8px; }
+    .note p { margin: 0; color: var(--ink-2); font-size: 15px; }
+    .note.caution { border-left: 3px solid #c98a3c; }
 
-    main section { padding: 48px 0; border-bottom: 1px solid var(--rule); }
-    main section:last-child { border-bottom: 0; }
-    h2 { font-size: .8rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); margin: 0 0 20px; }
+    .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; counter-reset: s; }
+    .steps li { counter-increment: s; border-top: 2px solid var(--ink); padding-top: 16px; }
+    .steps li::before { content: counter(s, decimal-leading-zero); font-family: var(--mono); font-size: 13px; color: var(--ink-3); display: block; margin-bottom: 12px; }
+    .steps strong { display: block; font-weight: 600; margin-bottom: 8px; }
+    .steps span { color: var(--ink-2); font-size: 15px; }
 
-    .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; counter-reset: s; }
-    .steps li { counter-increment: s; }
-    .steps li::before { content: counter(s, decimal-leading-zero); display: block; font-family: var(--mono); font-size: .8rem; color: var(--blue); margin-bottom: 8px; }
-    .steps strong { display: block; margin-bottom: 4px; }
-    .steps span { color: var(--ink-2); font-size: .93rem; }
+    .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; margin: 0; }
+    .facts div { padding: 20px 0; border-top: 1px solid var(--line); }
+    .facts dt { font-weight: 600; }
+    .facts dd { margin: 4px 0 0; color: var(--ink-2); font-size: 15px; }
 
-    .facts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 40px; margin: 0; }
-    .facts div { padding: 14px 0; border-top: 1px solid var(--rule); }
-    .facts dt { font-weight: 700; }
-    .facts dd { margin: 2px 0 0; color: var(--ink-2); font-size: .93rem; }
+    footer { margin-top: 96px; padding: 32px 0 48px; border-top: 1px solid var(--line); font-size: 14px; color: var(--ink-3); }
 
-    code { font-family: var(--mono); font-size: .88em; background: #ebe6da; padding: 1px 6px; border-radius: 4px; }
-    a { color: var(--blue); text-underline-offset: 3px; }
-    footer { padding: 32px 0 56px; color: var(--ink-3); font-size: .88rem; }
-
-    .top { display: flex; justify-content: space-between; align-items: center; }
-    .lang { font: 600 .85rem/1 inherit; font-family: inherit; color: var(--ink-2); background: transparent; border: 1px solid var(--rule); border-radius: 999px; padding: 7px 14px; cursor: pointer; }
-    .lang:hover { border-color: var(--ink-3); color: var(--ink); }
-
-    @media (max-width: 720px) {
-      header { padding: 48px 0 40px; }
-      .install { grid-template-columns: 1fr; }
-      .steps { grid-template-columns: 1fr 1fr; }
-      .facts { grid-template-columns: 1fr; }
+    @media (prefers-reduced-motion: no-preference) {
+      .hero > * { animation: rise .5s var(--ease) both; }
+      .hero > *:nth-child(2) { animation-delay: .08s; }
+      @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+    }
+    @media (max-width: 880px) {
+      .wrap { padding: 0 20px; }
+      .nav-right a { display: none; }
+      .hero { grid-template-columns: 1fr; gap: 40px; padding: 24px 0 64px; }
+      h1 { font-size: 34px; }
+      .lede { font-size: 17px; }
       .spec { grid-template-columns: 1fr 1fr; }
-      .spec div:nth-child(3) { border-left: 0; }
-      .spec div:nth-child(n+3) { border-top: 1px solid var(--rule); }
-      .notes { grid-template-columns: 1fr; }
+      .notes, .facts { grid-template-columns: 1fr; }
+      .steps { grid-template-columns: 1fr 1fr; gap: 28px 20px; }
+      main section { padding-top: 64px; }
     }
   </style>
 </head>
 <body>
-  <header>
-    <div class="wrap">
-      <div class="top">
-        <div class="mark">
-          <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
-            <path d="M3 12.5 13 4l10 8.5V22a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="none" stroke="#0f1b2d" stroke-width="2" stroke-linejoin="round"/>
-            <path d="M10.5 12.5 15.5 17l-2.5 2.2V10.8L15.5 13l-5 4.5" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          BlueNest
-        </div>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="./">
+        <svg width="24" height="24" viewBox="0 0 26 26" aria-hidden="true">
+          <path d="M3 12.5 13 4l10 8.5V22a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="none" stroke="#181e28" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M10.5 12.5 15.5 17l-2.5 2.2V10.8L15.5 13l-5 4.5" fill="none" stroke="#1f4fd1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        BlueNest
+      </a>
+      <div class="nav-right">
+        <a href="https://github.com/sunnylinisme/bluenest-esp32">GitHub</a>
+        <a href="https://github.com/sunnylinisme/bluenest-esp32/releases" data-en="Releases">下載</a>
         <button class="lang" id="lang" type="button" aria-label="Switch language">English</button>
       </div>
-      <h1 data-en="Your phone gets home,<br><em>Home Assistant</em> knows.">手機一到家，<br><em>Home Assistant</em> 就知道。</h1>
-      <p class="lede" data-en="Turn an ESP32 into a Bluetooth presence sensor. Each phone reports home or away on its own and shows up in Home Assistant through MQTT, no app needed.">把一塊 ESP32 變成藍牙在家感測器。每支手機各自回報在家或離家，透過 MQTT 自動出現在 Home Assistant，不用裝 App。</p>
+    </nav>
 
-      <div class="install">
-        <div>
-          <p><strong data-en="Flash from your browser">用瀏覽器直接刷韌體</strong></p>
-          <p class="meta">v0.6.6 · ESP32 · 4 MB Flash</p>
+    <header class="hero">
+      <div>
+        <h1 data-en="Your phone gets home,<br><em>Home Assistant</em> knows">手機一到家，<br><span class="nw"><em>Home Assistant</em> 就知道</span></h1>
+        <p class="lede" data-en="Turn an ESP32 into a Bluetooth presence sensor. Each phone reports home or away on its own and shows up in Home Assistant through MQTT, no app needed.">把一塊 ESP32 變成藍牙在家感測器。每支手機各自回報在家或離家，透過 MQTT 自動出現在 Home Assistant，不用裝 App。</p>
+        <div class="cta">
+          <esp-web-install-button manifest="manifest.json">
+            <button slot="activate" data-en="Connect &amp; install">連接並安裝</button>
+            <span slot="unsupported" class="unsupported" data-en="Please open this page in desktop Chrome or Edge.">請改用電腦版 Chrome 或 Edge 開啟。</span>
+            <span slot="not-allowed" class="unsupported" data-en="Please open this page over https.">請用 https 開啟此頁面。</span>
+          </esp-web-install-button>
+          <span class="meta">v0.6.6 · ESP32 · 4 MB</span>
         </div>
-        <esp-web-install-button manifest="manifest.json">
-          <button slot="activate" data-en="Connect &amp; install">連接並安裝</button>
-          <span slot="unsupported" class="unsupported" data-en="Please open this page in desktop Chrome or Edge.">請改用電腦版 Chrome 或 Edge 開啟。</span>
-          <span slot="not-allowed" class="unsupported" data-en="Please open this page over https.">請用 https 開啟此頁面。</span>
-        </esp-web-install-button>
       </div>
 
-      <dl class="spec">
-        <div><dt data-en="Chip">晶片</dt><dd>ESP32</dd></div>
-        <div><dt data-en="Tested on">已實測</dt><dd>ESP32-PICO-D4</dd></div>
-        <div><dt>Flash</dt><dd data-en="4 MB or more">4 MB 以上</dd></div>
-        <div><dt data-en="Built with">建置</dt><dd>ESP-IDF 6.0.2</dd></div>
-      </dl>
-    </div>
-  </header>
-
-  <main class="wrap">
-    <section>
-      <h2 data-en="Before you start">安裝前</h2>
-      <div class="notes">
-        <div class="note"><strong data-en="Browser and USB cable">瀏覽器與 USB 線</strong><p data-en="Use desktop Chrome or Edge and a USB cable that carries data. Charge-only cables won't show a serial port.">需要電腦版 Chrome 或 Edge，以及可傳輸資料的 USB 線。只能充電的線不會出現序列埠。</p></div>
-        <div class="note caution"><strong data-en="Erase or keep">清除或保留</strong><p data-en="The installer asks whether to erase the device. Erase a new device. To keep phone pairings and Wi-Fi/MQTT settings on a device already in use, don't erase: only the program is updated.">安裝時會詢問是否清除裝置。新機請清除；已在使用、要保留手機配對與 Wi-Fi／MQTT 設定的請選不清除，只會更新程式。</p></div>
+      <div class="device" aria-label="Home Assistant preview">
+        <div class="device-head">
+          <div class="chip" aria-hidden="true"></div>
+          <div>
+            <div class="device-name">BlueNest 3C71F4</div>
+            <div class="device-sub">Espressif Systems · <span>ESP32-PICO-D4</span></div>
+          </div>
+        </div>
+        <ul class="rows">
+          <li class="home"><div><span class="who" data-en="Mom's iPhone">媽媽的 iPhone</span><span class="when" data-en="Arrived 18:42">18:42 到家</span></div><span class="state"><i class="dot"></i><span data-en="Home">在家</span></span></li>
+          <li class="home"><div><span class="who" data-en="Dad's iPhone">爸爸的 iPhone</span><span class="when" data-en="Arrived 19:05">19:05 到家</span></div><span class="state"><i class="dot"></i><span data-en="Home">在家</span></span></li>
+          <li><div><span class="who" data-en="Amy's iPhone">小安的 iPhone</span><span class="when" data-en="Left 08:17">08:17 離家</span></div><span class="state"><i class="dot"></i><span data-en="Away">離家</span></span></li>
+          <li class="home"><div><span class="who">iPad</span><span class="when" data-en="Arrived 12:30">12:30 到家</span></div><span class="state"><i class="dot"></i><span data-en="Home">在家</span></span></li>
+        </ul>
+        <div class="device-foot"><span data-en="Away delay">離家延遲</span><b data-en="180 s">180 秒</b></div>
       </div>
-    </section>
+    </header>
 
-    <section>
-      <h2 data-en="Getting started">開始使用</h2>
-      <ol class="steps">
-        <li><strong data-en="Plug in USB">接上 USB</strong><span data-en="In desktop Chrome or Edge, click “Connect &amp; install” above and pick the serial port.">用電腦版 Chrome 或 Edge，按上方「連接並安裝」，選擇序列埠。</span></li>
-        <li><strong data-en="Erase or not">選擇是否清除</strong><span data-en="Erase a new device; don't erase when updating.">新機選清除；更新舊機選不清除。</span></li>
-        <li><strong data-en="Join setup Wi-Fi">連上設定 Wi-Fi</strong><span data-en="Join <code>BlueNest-Setup-xxxxxx</code>, open <code>192.168.4.1</code> and enter your Wi-Fi and MQTT.">連 <code>BlueNest-Setup-xxxxxx</code>，開啟 <code>192.168.4.1</code> 填入家中 Wi-Fi 與 MQTT。</span></li>
-        <li><strong data-en="Pair phones">配對手機</strong><span data-en="Press “新增手機配對” (add phone), pick the device in iPhone Bluetooth settings, passkey <code>123456</code>.">按「新增手機配對」，在 iPhone 藍牙設定選取裝置，配對碼 <code>123456</code>。</span></li>
-      </ol>
-    </section>
+    <dl class="spec">
+      <div><dt data-en="Chip">晶片</dt><dd>ESP32</dd></div>
+      <div><dt data-en="Tested on">已實測</dt><dd>ESP32-PICO-D4</dd></div>
+      <div><dt>Flash</dt><dd data-en="4 MB or more">4 MB 以上</dd></div>
+      <div><dt data-en="Built with">建置</dt><dd>ESP-IDF 6.0.2</dd></div>
+    </dl>
 
-    <section>
-      <h2 data-en="Specs and limits">規格與限制</h2>
-      <dl class="facts">
-        <div><dt data-en="Up to 4 phones">最多 4 支手機</dt><dd data-en="Limited by ESP32 RAM. Each phone gets its own tracker and unpair button in HA.">受 ESP32 記憶體限制。每支在 HA 有獨立的追蹤器與解除配對按鈕。</dd></div>
-        <div><dt data-en="Away delay 1–3600 s">離家延遲 1～3600 秒</dt><dd data-en="A phone is away only after staying disconnected this long. Adjustable in HA or the web page.">藍牙斷線超過設定時間才判定離家，可在 HA 或設定頁調整。</dd></div>
-        <div><dt data-en="Tested with iPhone">iPhone 已實測</dt><dd data-en="Android is untested.">Android 尚未測試。</dd></div>
-        <div><dt data-en="Bluetooth HID link">藍牙 HID 連線</dt><dd data-en="No keys are ever sent. With iOS AssistiveTouch on, its dot may flash briefly on reconnect.">不會送出任何按鍵。iPhone 開啟「輔助觸控」時，重連瞬間可能閃現小白點。</dd></div>
-        <div><dt data-en="No notifications">不碰通知</dt><dd data-en="Phone notifications are never read or forwarded; no audio service.">不讀取、不轉送手機通知，也沒有音訊功能。</dd></div>
-        <div><dt data-en="No password on the web page">設定頁沒有密碼</dt><dd data-en="Anyone on your LAN can open it. Use it only on a trusted home network.">同一區網內都能開啟，請只在信任的家用網路使用。</dd></div>
-        <div><dt data-en="Setup button GPIO39">設定按鈕 GPIO39</dt><dd data-en="Hold 3 s to open the setup Wi-Fi. Boards without a button on GPIO39 still work through HA and the web page.">長按 3 秒開啟設定 Wi-Fi。按鈕不在 GPIO39 的板子仍可用 HA 與設定頁操作。</dd></div>
-      </dl>
-    </section>
-  </main>
+    <main>
+      <section>
+        <h2 data-en="Before you start">安裝前</h2>
+        <div class="notes">
+          <div class="note"><strong data-en="Browser and USB cable">瀏覽器與 USB 線</strong><p data-en="Use desktop Chrome or Edge and a USB cable that carries data. Charge-only cables won't show a serial port.">需要電腦版 Chrome 或 Edge，以及可傳輸資料的 USB 線。只能充電的線不會出現序列埠。</p></div>
+          <div class="note caution"><strong data-en="Erase or keep">清除或保留</strong><p data-en="The installer asks whether to erase the device. Erase a new device. To keep phone pairings and Wi-Fi/MQTT settings on a device already in use, don't erase: only the program is updated.">安裝時會詢問是否清除裝置。新機請清除；已在使用、要保留手機配對與 Wi-Fi／MQTT 設定的請選不清除，只會更新程式。</p></div>
+        </div>
+      </section>
 
-  <footer>
-    <div class="wrap">
+      <section>
+        <h2 data-en="Getting started">開始使用</h2>
+        <ol class="steps">
+          <li><strong data-en="Plug in USB">接上 USB</strong><span data-en="In desktop Chrome or Edge, click “Connect &amp; install” above and pick the serial port.">用電腦版 Chrome 或 Edge，按上方「連接並安裝」，選擇序列埠。</span></li>
+          <li><strong data-en="Erase or not">選擇是否清除</strong><span data-en="Erase a new device; don't erase when updating.">新機選清除；更新舊機選不清除。</span></li>
+          <li><strong data-en="Join setup Wi-Fi">連上設定 Wi-Fi</strong><span data-en="Join <code>BlueNest-Setup-xxxxxx</code>, open <code>192.168.4.1</code> and enter your Wi-Fi and MQTT.">連 <code>BlueNest-Setup-xxxxxx</code>，開啟 <code>192.168.4.1</code> 填入家中 Wi-Fi 與 MQTT。</span></li>
+          <li><strong data-en="Pair phones">配對手機</strong><span data-en="Press “新增手機配對” (add phone), pick the device in iPhone Bluetooth settings, passkey <code>123456</code>.">按「新增手機配對」，在 iPhone 藍牙設定選取裝置，配對碼 <code>123456</code>。</span></li>
+        </ol>
+      </section>
+
+      <section>
+        <h2 data-en="Specs and limits">規格與限制</h2>
+        <dl class="facts">
+          <div><dt data-en="Up to 4 phones">最多 4 支手機</dt><dd data-en="Limited by ESP32 RAM. Each phone gets its own tracker and unpair button in HA.">受 ESP32 記憶體限制。每支在 HA 有獨立的追蹤器與解除配對按鈕。</dd></div>
+          <div><dt data-en="Away delay 1–3600 s">離家延遲 1～3600 秒</dt><dd data-en="A phone is away only after staying disconnected this long. Adjustable in HA or the web page.">藍牙斷線超過設定時間才判定離家，可在 HA 或設定頁調整。</dd></div>
+          <div><dt data-en="Tested with iPhone">iPhone 已實測</dt><dd data-en="Android is untested.">Android 尚未測試。</dd></div>
+          <div><dt data-en="Bluetooth HID link">藍牙 HID 連線</dt><dd data-en="No keys are ever sent. With iOS AssistiveTouch on, its dot may flash briefly on reconnect.">不會送出任何按鍵。iPhone 開啟「輔助觸控」時，重連瞬間可能閃現小白點。</dd></div>
+          <div><dt data-en="No notifications">不碰通知</dt><dd data-en="Phone notifications are never read or forwarded; no audio service.">不讀取、不轉送手機通知，也沒有音訊功能。</dd></div>
+          <div><dt data-en="No password on the web page">設定頁沒有密碼</dt><dd data-en="Anyone on your LAN can open it. Use it only on a trusted home network.">同一區網內都能開啟，請只在信任的家用網路使用。</dd></div>
+          <div><dt data-en="Setup button GPIO39">設定按鈕 GPIO39</dt><dd data-en="Hold 3 s to open the setup Wi-Fi. Boards without a button on GPIO39 still work through HA and the web page.">長按 3 秒開啟設定 Wi-Fi。按鈕不在 GPIO39 的板子仍可用 HA 與設定頁操作。</dd></div>
+        </dl>
+      </section>
+    </main>
+
+    <footer>
       <span data-en="Source code and manual flashing:">原始碼與手動刷機方式：</span><a id="repo-link" href="https://github.com/sunnylinisme/bluenest-esp32">GitHub</a>　·　MIT License
-    </div>
-  </footer>
+    </footer>
+  </div>
 
   <script>
     (() => {
