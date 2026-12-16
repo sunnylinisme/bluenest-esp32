@@ -38,6 +38,6 @@ ESP-IDF 6.0.2:
 idf.py -D SDKCONFIG=sdkconfig.bluenest -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.bluenest" set-target esp32 build
 ```
 
-## Credits and license
+## License
 
-Based on [1bobby-git/HA-iOS-ANCS](https://github.com/1bobby-git/HA-iOS-ANCS) (MIT). The original copyright notice is kept in [LICENSE](LICENSE).
+MIT License, see [LICENSE](LICENSE). Portions of the code come from [HA-iOS-ANCS](https://github.com/1bobby-git/HA-iOS-ANCS).

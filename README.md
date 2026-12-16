@@ -81,6 +81,6 @@ python tools/run_host_tests.py
 python -m pytest -q tools/tests
 ```
 
-## 來源與授權
+## 授權
 
-本專案改寫自 [1bobby-git/HA-iOS-ANCS](https://github.com/1bobby-git/HA-iOS-ANCS)（MIT License），移除了通知轉送，改為多手機在家偵測。依 MIT 授權保留原作者版權聲明，見 [LICENSE](LICENSE)。
+MIT License，見 [LICENSE](LICENSE)。部分程式碼來自 [HA-iOS-ANCS](https://github.com/1bobby-git/HA-iOS-ANCS)。
