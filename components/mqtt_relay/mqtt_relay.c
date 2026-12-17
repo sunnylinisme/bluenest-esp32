@@ -1374,9 +1374,7 @@ esp_err_t mqtt_relay_publish_presence(bool force)
     if (xSemaphoreTake(publish_mutex, 0) != pdTRUE) return ESP_OK;
     presence_snapshot_t snapshot;
     presence_client_snapshot(&snapshot);
-    if (!snapshot.initialized || (!force && snapshot.core.revision == last_revision)) {
-        xSemaphoreGive(publish_mutex); return ESP_OK;
-    }
+    if (!snapshot.initialized) { xSemaphoreGive(publish_mutex); return ESP_OK; }
     char client_id[PROVISION_MQTT_CLIENT_ID_MAX + 1];
     char base[PROVISION_MQTT_BASE_TOPIC_MAX + 1];
     char availability[MQTT_RELAY_TOPIC_MAX];
@@ -1388,11 +1386,17 @@ esp_err_t mqtt_relay_publish_presence(bool force)
     strlcpy(availability, s_ctx.availability_topic, sizeof(availability));
     info = s_ctx.device_info;
     mqtt_relay_unlock();
+    /* Retired-phone cleanup retries on its own. It used to force a full
+       republish every poll, which kept the outbox busy so the cleanup could
+       never be acknowledged: a self-sustaining flood of ~20 messages/s. */
+    esp_err_t cleanup = connected && snapshot.core.config.retired_count
+        ? mqtt_relay_cleanup_retired(&snapshot.core.config, client_id, base) : ESP_OK;
+    if (!force && snapshot.core.revision == last_revision) {
+        xSemaphoreGive(publish_mutex); return cleanup;
+    }
     esp_err_t error = connected ? ESP_OK : ESP_ERR_INVALID_STATE;
     if (connected) error = mqtt_relay_publish_away_delay(client_id, base, availability,
         &info, snapshot.core.config.away_delay_seconds);
-    if (connected && mqtt_relay_cleanup_retired(&snapshot.core.config, client_id, base) != ESP_OK)
-        error = ESP_ERR_NOT_FINISHED;
     for (int i = 0; connected && i < PRESENCE_MAX_PHONES; ++i) {
         const presence_identity_t *phone = &snapshot.core.config.phones[i];
         const presence_link_t *link = &snapshot.core.links[i];

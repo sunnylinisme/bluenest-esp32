@@ -1,5 +1,10 @@
 # 修改紀錄
 
+## 0.6.7 — 2026-12-17
+
+- 修正：解除手機配對後，裝置可能每秒重送全部 Home Assistant 設定（約 20 則 MQTT 訊息／秒），且不會自己停止，可能造成 HA 短暫顯示「不可用」。
+- Fix: after unpairing a phone, the device could resend all Home Assistant discovery every second (~20 MQTT messages/s) indefinitely, which may cause brief "unavailable" states in HA.
+
 ## 0.6.6 — 2026-12-16
 
 第一個公開版本。
