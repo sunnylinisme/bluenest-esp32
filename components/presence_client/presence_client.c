@@ -63,7 +63,7 @@ typedef struct {
 } presence_event_t;
 
 /* One entry per live link, from connect until disconnect. */
-typedef struct { bool used, secured, name_done; uint16_t conn; uint8_t address[6]; uint64_t expires; } link_t;
+typedef struct { bool used, secured, name_done; uint16_t conn; uint8_t address[6]; uint64_t expires, sec_at; } link_t;
 static link_t s_links[PRESENCE_MAX_PHONES];
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
@@ -336,10 +336,11 @@ static void process_event(const presence_event_t *e)
             (void)ble_gap_terminate(e->conn, BLE_ERR_REM_USER_CONN_TERM);
             break;
         }
-        *slot = (link_t){.used = true, .conn = e->conn, .expires = now_ms() + 30000};
+        *slot = (link_t){.used = true, .conn = e->conn, .expires = now_ms() + (now_ms() < s_enroll_until ? 60000 : 8000), .sec_at = now_ms() + 2500};
         memcpy(slot->address, e->address, 6);
         ESP_LOGI(TAG, "BLE link opened conn=%u", e->conn);
-        (void)ble_gap_security_initiate(e->conn);
+        /* Give the phone a moment to start encryption itself: a Security
+         * Request racing the phone's own LL encryption can stall iOS. */
         break;
     }
     case EV_ENC: {
@@ -439,9 +440,13 @@ static void presence_task(void *argument)
         presence_core_tick(&s_core, now);
         if (s_synced) tick_forget(now);
         for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
+            if (s_links[i].used && !s_links[i].secured && s_links[i].sec_at && now >= s_links[i].sec_at) {
+                s_links[i].sec_at = 0;
+                (void)ble_gap_security_initiate(s_links[i].conn);
+            }
             if (s_links[i].used && s_links[i].expires && now >= s_links[i].expires) {
                 (void)ble_gap_terminate(s_links[i].conn, BLE_ERR_REM_USER_CONN_TERM);
-                s_links[i].expires = now + 30000;
+                s_links[i].expires = now + 5000;
             }
         }
         if (s_synced && !s_adv_configured) configure_advertising();
