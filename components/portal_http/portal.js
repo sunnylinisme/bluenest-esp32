@@ -243,9 +243,7 @@ function applyStatus(status) {
   renderPhones(status);
   hydrateForm(status, apName, family);
   const enrollment = Number(system.enrollment_remaining_seconds || 0);
-  $('ble-enroll-code').hidden = !enrollment;
-  $('ble-enroll-code-value').textContent = system.ble_passkey || '123456';
-  $('ble-guidance').textContent = enrollment ? '請在 iPhone 藍牙設定選取 ' + iphoneBluetoothName(apName, family) + '。配對碼 123456，剩餘 ' + enrollment + ' 秒。不需分享系統通知。' : '既有手機會自動重新連線；新增手機請按上方按鈕。';
+  $('ble-guidance').textContent = enrollment ? '請在手機的藍牙設定選取 BlueNest 開頭的裝置，再按「配對」。剩餘 ' + enrollment + ' 秒。' : '既有手機會自動重新連線；新增手機請按上方按鈕。';
   const enroll = $('start-enrollment');
   if (enroll.dataset.busy !== 'true') {
     enroll.disabled = phones.length >= (status.max_phones || 4);
@@ -384,16 +382,8 @@ $('mqtt-test').addEventListener('click', () => runButton('mqtt-test', '確認連
 $('start-enrollment').addEventListener('click', () => runButton('start-enrollment', '開始配對中', async () => {
   await api('/api/ble/enroll', { method: 'POST', body: '{}' });
   const status = await loadStatus();
-  const passkey = Number(status.system?.ble_passkey || 0);
-  const code = Number.isInteger(passkey) && passkey >= 100000 && passkey <= 999999
-    ? String(passkey).padStart(6, '0')
-    : null;
-  setMessage(
-    code
-      ? `已開始配對 iPhone。請將本頁的固定配對碼 ${code} 輸入到 iPhone 的藍牙配對視窗。`
-      : '已開始廣播 iPhone 配對訊號，請保持本頁開啟，等待狀態更新。',
-    'success',
-  );
+  void status;
+  setMessage('已開始配對。請在手機的藍牙設定選取 BlueNest 開頭的裝置，再按「配對」。', 'success');
 }));
 
 $('away-delay').addEventListener('input', () => {

@@ -21,14 +21,14 @@ Firmware for an **ESP32** (tested on ESP32-PICO-D4) that detects whether phones 
 
 ## First setup
 
-Join the `BlueNest-Setup-xxxxxx` Wi-Fi, open `http://192.168.4.1`, enter your 2.4 GHz Wi-Fi and MQTT broker, then pair phones one at a time with "新增手機配對" (or the HA "add phone" button) using passkey `123456`. Holding the setup button (GPIO39) for 3 s also opens the setup Wi-Fi.
+Join the `BlueNest-Setup-xxxxxx` Wi-Fi, open `http://192.168.4.1`, enter your 2.4 GHz Wi-Fi and MQTT broker, then pair phones one at a time with "新增手機配對" (or the HA "add phone" button); no passkey is needed, just tap "Pair". Holding the setup button (GPIO39) for 3 s also opens the setup Wi-Fi.
 
 ## Limits
 
 - 5 phones maximum. Uses the NimBLE stack (about 60 KB free with 4 connected). iPhones connect at a 15 ms interval, so more phones mean more radio time; 4 have been tested.
 - Pairings survive dropped reconnects: a timeout at the edge of range keeps the keys, and only an explicit unpair deletes them.
 - The device connects as a BLE HID keyboard so iOS keeps the link alive and reconnects on its own; no input is ever sent.
-- Android is untested. Full reset is not yet verified on hardware.
+- Android pairing is tested (Galaxy A55). Some Android phones hide the on-screen keyboard while a Bluetooth keyboard is connected; turn on "Show on-screen keyboard" under physical keyboard settings. Full reset is not yet verified on hardware.
 - The LAN web page has no password; use it only on a trusted home network. See [SECURITY.md](SECURITY.md).
 
 ## Build
