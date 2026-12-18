@@ -33,6 +33,7 @@
 void ble_store_config_init(void);
 
 #define PASSKEY 123456
+#define FAST_ADV_MS 30000
 #define MAX_BONDS 8
 #define STACK_MARKER 2   /* presence/stack: 2 = NimBLE bond store */
 
@@ -42,7 +43,7 @@ static QueueHandle_t s_events;
 static presence_core_t s_core;
 static bool s_initialized, s_synced, s_advertising, s_adv_configured;
 static uint8_t s_own_addr_type;
-static uint64_t s_enroll_until, s_adv_retry_at;
+static uint64_t s_enroll_until, s_adv_retry_at, s_fast_adv_until;
 static int s_bonds, s_boot_bonds, s_auth_error;
 static esp_err_t s_store_error;
 static uint32_t s_overflows;
@@ -316,6 +317,7 @@ static void process_event(const presence_event_t *e)
     switch (e->kind) {
     case EV_SYNC:
         s_synced = true;
+        s_fast_adv_until = now_ms() + FAST_ADV_MS;
         import_bonds();
         if (!s_boot_bonds) s_boot_bonds = s_bonds;
         break;
@@ -379,6 +381,9 @@ static void process_event(const presence_event_t *e)
     }
     case EV_DISCONNECT: {
         link_t *link = link_by_conn(e->conn);
+        /* A phone just left: advertise fast so it is found quickly when it returns. */
+        s_fast_adv_until = now_ms() + FAST_ADV_MS;
+        if (ble_gap_adv_active()) (void)ble_gap_adv_stop();
         if (link) {
             (void)presence_core_disconnect(&s_core, link->address, e->conn, now_ms());
             memset(link, 0, sizeof(*link));
@@ -464,10 +469,14 @@ static void presence_task(void *argument)
         for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) connected += s_links[i].used;
         bool want_adv = connected < PRESENCE_PHONE_LIMIT && (count_phones() > 0 || now < s_enroll_until);
         if (s_synced && s_adv_configured && want_adv && !ble_gap_adv_active() && now >= s_adv_retry_at) {
+            /* Apple Accessory Design Guidelines 57.5: 20 ms for at least 30 s, then 152.5 ms. */
+            bool fast = now < s_fast_adv_until;
+            uint16_t itvl = fast ? 32 : 244;   /* units of 0.625 ms */
             struct ble_gap_adv_params params = {.conn_mode = BLE_GAP_CONN_MODE_UND,
-                .disc_mode = BLE_GAP_DISC_MODE_GEN, .itvl_min = 160, .itvl_max = 240};
+                .disc_mode = BLE_GAP_DISC_MODE_GEN, .itvl_min = itvl, .itvl_max = itvl};
             s_adv_retry_at = now + 1000;
-            s_advertising = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL) == 0;
+            s_advertising = ble_gap_adv_start(s_own_addr_type, NULL,
+                fast ? (int32_t)(s_fast_adv_until - now) : BLE_HS_FOREVER, &params, gap_event, NULL) == 0;
         } else if (!want_adv && ble_gap_adv_active()) {
             (void)ble_gap_adv_stop();
             s_advertising = false;
