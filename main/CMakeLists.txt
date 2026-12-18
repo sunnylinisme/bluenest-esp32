@@ -7,6 +7,7 @@ idf_component_register(
         esp_app_format
         esp_system
         mqtt_relay
+        fw_update
         nvs_flash
         portal_http
         platform_identity

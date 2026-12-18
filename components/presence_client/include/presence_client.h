@@ -29,6 +29,8 @@ typedef struct {
 } presence_client_status_t;
 esp_err_t presence_client_init(void);
 esp_err_t presence_client_register_boot_held_callback(presence_client_boot_held_callback_t callback, void *context);
+/* Called on a short press (under 1.5 s) of the setup button. */
+esp_err_t presence_client_register_button_press_callback(presence_client_boot_held_callback_t callback, void *context);
 esp_err_t presence_client_request_enroll(void);
 uint32_t presence_client_ble_passkey(void);
 presence_client_status_t presence_client_get_status(void);

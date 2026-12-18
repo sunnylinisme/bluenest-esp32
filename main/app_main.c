@@ -21,6 +21,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "freertos/timers.h"
+#include "fw_update.h"
 #include "mqtt_relay.h"
 #include "nvs_flash.h"
 #include "platform_identity.h"
@@ -1250,6 +1251,7 @@ void app_main(void)
 
     error = presence_client_init();
     log_error("BLE presence init", error);
+    log_error("firmware update check", fw_update_start(mqtt_relay_firmware_changed));
     if (error == ESP_OK) {
         log_error("BOOT callback registration",
                   presence_client_register_boot_held_callback(

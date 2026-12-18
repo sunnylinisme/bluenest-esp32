@@ -242,6 +242,9 @@ function applyStatus(status) {
   updateTile('status-home', home ? 'ready' : 'neutral', home + ' 支在家', '離家延遲 ' + (status.away_delay_seconds || 120) + ' 秒');
   renderPhones(status);
   hydrateForm(status, apName, family);
+  $('ota-upload').disabled = status.ota_supported === false;
+  $('ota-status').textContent = status.ota_supported === false
+    ? '此裝置需先用刷機頁刷入一次新版才能線上更新。' : '';
   const enrollment = Number(system.enrollment_remaining_seconds || 0);
   $('ble-guidance').textContent = enrollment ? '請在手機的藍牙設定選取 BlueNest 開頭的裝置，再按「配對」。剩餘 ' + enrollment + ' 秒。' : '既有手機會自動重新連線；新增手機請按上方按鈕。';
   const enroll = $('start-enrollment');
@@ -444,3 +447,17 @@ if (typeof window !== 'undefined') {
     if (!document.hidden) loadStatus().catch(() => {});
   }, STATUS_POLL_MS);
 }
+
+$('ota-upload').addEventListener('click', () => runButton('ota-upload', '上傳中', async () => {
+  const file = $('ota-file').files[0];
+  if (!file) throw new Error('請先選擇韌體檔（.app.bin）。');
+  const response = await fetch('/api/ota', {
+    method: 'POST', body: file, cache: 'no-store',
+    headers: { 'content-type': 'application/octet-stream' },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  setMessage(`已安裝 ${body.version}，裝置正在重新啟動，約 30 秒後自動重新整理。`, 'success');
+  await delay(30000);
+  location.reload();
+}));

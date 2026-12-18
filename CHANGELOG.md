@@ -1,6 +1,6 @@
 # 修改紀錄
 
-## 0.7.0 — 2026-12-18
+## 0.7.1 — 2026-12-18
 
 第一個公開版本。
 
@@ -11,6 +11,7 @@
 - 使用 NimBLE 藍牙堆疊，多支手機可同時連回；重連中斷或逾時時配對會保留，下次自動連回。
 - 以 HID 鍵盤身分連線，讓 iPhone 在背景維持連線；不會送出任何按鍵。
 - 繁體中文設定頁，可在家中區網開啟：Wi-Fi／MQTT、手機配對與解除、重新啟動、完整重置。
+- 無線更新：HA 韌體更新一鍵安裝，或在設定頁上傳；新版開機失敗會自動退回。
 - HA 診斷資訊：Wi-Fi SSID、IP、上次啟動、晶片型號、MAC 與設定頁連結。
 
 First public release.
@@ -22,4 +23,5 @@ First public release.
 - NimBLE stack; several phones can reconnect at once, and pairings are kept when a reconnect drops or times out.
 - Connects as a BLE HID keyboard so iPhones keep the link alive; no keys are ever sent.
 - Traditional Chinese web page on the home LAN for Wi-Fi/MQTT, pairing, unpairing, restart and full reset.
+- Wireless updates from Home Assistant or the web page, with automatic rollback.
 - HA diagnostics: Wi-Fi SSID, IP, last boot, chip model, MAC and a link to the web page.

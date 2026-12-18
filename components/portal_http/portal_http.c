@@ -18,6 +18,9 @@
 #include "presence_client.h"
 #include "esp_app_desc.h"
 #include "esp_timer.h"
+#include "esp_ota_ops.h"
+#include "esp_app_format.h"
+#include "esp_system.h"
 
 #define PORTAL_HTTP_MAX_POST_BODY 8192
 #define PORTAL_HTTP_JSON_TYPE "application/json"
@@ -25,6 +28,24 @@
 #define PORTAL_HTTP_AP_HOST "192.168.4.1"
 #define PORTAL_HTTP_SCAN_LIMIT PROVISIONING_RUNTIME_SCAN_MAX_APS
 #define PORTAL_HTTP_SERVER_STACK_SIZE 8192
+#define PORTAL_HTTP_OTA_TYPE "application/octet-stream"
+
+static void ota_restart(void *arg)
+{
+    (void)arg;
+    esp_restart();
+}
+
+static void ota_mark_valid(void *arg)
+{
+    (void)arg;
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGI("portal_ota", "new firmware running normally; rollback cancelled");
+        (void)esp_ota_mark_app_valid_cancel_rollback();
+    }
+}
 
 extern const unsigned char portal_html_start[] asm("_binary_portal_html_start");
 extern const unsigned char portal_html_end[] asm("_binary_portal_html_end");
@@ -542,7 +563,8 @@ static cJSON *build_status_response(void)
         !cJSON_AddNumberToObject(root, "away_delay_seconds", snapshot.core.config.away_delay_seconds) ||
         !cJSON_AddNumberToObject(root, "free_heap", heap_caps_get_free_size(MALLOC_CAP_8BIT)) ||
         !cJSON_AddNumberToObject(root, "largest_free_block", heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)) ||
-        !cJSON_AddNumberToObject(root, "presence_store_error", snapshot.store_error)) goto out_of_memory;
+        !cJSON_AddNumberToObject(root, "presence_store_error", snapshot.store_error) ||
+        !cJSON_AddBoolToObject(root, "ota_supported", esp_ota_get_next_update_partition(NULL) != NULL)) goto out_of_memory;
     free(config);
     free(redacted);
     return root;
@@ -857,6 +879,74 @@ static esp_err_t handle_phone_update_post(httpd_req_t *req)
     return send_error_json(req, "500 Internal Server Error", "phone settings save failed");
 }
 
+static esp_err_t handle_ota_post(httpd_req_t *req)
+{
+    /* Same LAN rule as the JSON API: a non-simple Content-Type forces a CORS
+     * preflight, so another web page cannot post here from a browser. */
+    esp_err_t guard = require_ap_local_request(req);
+    if (guard == ESP_ERR_INVALID_STATE) {
+        char type[40] = {0};
+        guard = httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) == ESP_OK &&
+                strcasecmp(type, PORTAL_HTTP_OTA_TYPE) == 0 ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    if (guard != ESP_OK) return send_ap_guard_error(req, guard);
+
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    if (!target) return send_error_json(req, "409 Conflict", "this device was not flashed with OTA support");
+    if (req->content_len < sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t) ||
+        req->content_len > target->size) {
+        return send_error_json(req, "413 Payload Too Large", "firmware size not accepted");
+    }
+    char *buf = malloc(4096);
+    if (!buf) return send_error_json(req, "500 Internal Server Error", "out of memory");
+    esp_ota_handle_t ota = 0;
+    esp_err_t err = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+    size_t received = 0;
+    int timeouts = 0;
+    const char *problem = err == ESP_OK ? NULL : "could not start update";
+    char version[32] = {0};
+    while (!problem && received < req->content_len) {
+        int n = httpd_req_recv(req, buf, 4096);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 6) continue;
+        if (n <= 0) { problem = "upload interrupted"; break; }
+        if (received == 0) {
+            const size_t off = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+            const esp_app_desc_t *desc = (const esp_app_desc_t *)(buf + off);
+            if ((size_t)n < off + sizeof(*desc) || desc->magic_word != ESP_APP_DESC_MAGIC_WORD ||
+                strncmp(desc->project_name, esp_app_get_description()->project_name, sizeof(desc->project_name)) != 0) {
+                problem = "not a BlueNest firmware file (use the .app.bin)";
+                break;
+            }
+            strlcpy(version, desc->version, sizeof(version));
+        }
+        if (esp_ota_write(ota, buf, n) != ESP_OK) { problem = "flash write failed"; break; }
+        received += n;
+    }
+    free(buf);
+    if (problem) {
+        if (ota) esp_ota_abort(ota);
+        return send_error_json(req, "400 Bad Request", problem);
+    }
+    if (esp_ota_end(ota) != ESP_OK) return send_error_json(req, "400 Bad Request", "firmware image failed verification");
+    if (esp_ota_set_boot_partition(target) != ESP_OK) {
+        return send_error_json(req, "500 Internal Server Error", "could not select new firmware");
+    }
+    ESP_LOGW("portal_ota", "firmware %s installed; restarting", version);
+    cJSON *root = cJSON_CreateObject();
+    if (!root || !cJSON_AddBoolToObject(root, "ok", true) || !cJSON_AddStringToObject(root, "version", version)) {
+        cJSON_Delete(root);
+        return send_error_json(req, "500 Internal Server Error", "out of memory");
+    }
+    err = send_cjson(req, root);
+    cJSON_Delete(root);
+    /* Restart after the reply has left the socket. */
+    static esp_timer_handle_t restart_timer;
+    const esp_timer_create_args_t args = {.callback = ota_restart, .name = "ota_restart"};
+    if (!restart_timer && esp_timer_create(&args, &restart_timer) != ESP_OK) esp_restart();
+    (void)esp_timer_start_once(restart_timer, 1500000);
+    return err;
+}
+
 static esp_err_t handle_not_found(httpd_req_t *req, httpd_err_code_t error)
 {
     (void)error;
@@ -896,6 +986,7 @@ static esp_err_t register_all_routes(httpd_handle_t server)
     ESP_RETURN_ON_ERROR(register_uri(server, "/api/ble/enroll", HTTP_POST, handle_ble_enroll_post), TAG, "ble enroll");
     ESP_RETURN_ON_ERROR(register_uri(server, "/api/restart", HTTP_POST, handle_restart_post), TAG, "restart");
     ESP_RETURN_ON_ERROR(register_uri(server, "/api/reset", HTTP_POST, handle_reset_post), TAG, "reset");
+    ESP_RETURN_ON_ERROR(register_uri(server, "/api/ota", HTTP_POST, handle_ota_post), TAG, "ota");
     ESP_RETURN_ON_ERROR(register_uri(server, "/hotspot-detect.html", HTTP_GET, handle_probe_redirect), TAG, "ios probe");
     ESP_RETURN_ON_ERROR(register_uri(server, "/library/test/success.html", HTTP_GET, handle_probe_redirect), TAG, "ios success");
     ESP_RETURN_ON_ERROR(register_uri(server, "/ncsi.txt", HTTP_GET, handle_probe_redirect), TAG, "ncsi");
@@ -937,6 +1028,11 @@ esp_err_t portal_http_init(const portal_http_handlers_t *handlers)
         return err;
     }
     s_server = server;
+    static esp_timer_handle_t valid_timer;
+    const esp_timer_create_args_t args = {.callback = ota_mark_valid, .name = "ota_valid"};
+    if (!valid_timer && esp_timer_create(&args, &valid_timer) == ESP_OK) {
+        (void)esp_timer_start_once(valid_timer, 60LL * 1000000);
+    }
     return ESP_OK;
 }
 

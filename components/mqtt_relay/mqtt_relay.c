@@ -1,3 +1,4 @@
+#include "fw_update.h"
 #include "mqtt_relay.h"
 
 #include <ctype.h>
@@ -1230,6 +1231,55 @@ static esp_err_t mqtt_relay_publish_away_delay(const char *client_id, const char
     return discovery_id >= 0 && state_id >= 0 ? ESP_OK : ESP_FAIL;
 }
 
+static volatile bool s_fw_pending;
+
+/* Home Assistant "update" entity for the firmware. */
+static esp_err_t mqtt_relay_publish_firmware(const char *client_id, const char *base,
+    const char *availability, bool discovery)
+{
+    char state_topic[MQTT_RELAY_TOPIC_MAX];
+    snprintf(state_topic, sizeof(state_topic), "%s/firmware/state", base);
+    int discovery_id = 0;
+    if (discovery) {
+        char topic[MQTT_RELAY_DISCOVERY_TOPIC_MAX], command[MQTT_RELAY_TOPIC_MAX];
+        char unique[PROVISION_MQTT_CLIENT_ID_MAX + 16];
+        snprintf(topic, sizeof(topic), "homeassistant/update/%s/firmware/config", client_id);
+        snprintf(command, sizeof(command), "%s/command/firmware", base);
+        snprintf(unique, sizeof(unique), "%s_firmware", client_id);
+        cJSON *root = cJSON_CreateObject();
+        if (!root) return ESP_ERR_NO_MEM;
+        cJSON *device = cJSON_AddObjectToObject(root, "device");
+        cJSON *ids = device ? cJSON_AddArrayToObject(device, "identifiers") : NULL;
+        bool valid = ids && cJSON_AddItemToArray(ids, cJSON_CreateString(client_id)) &&
+            cJSON_AddStringToObject(root, "name", "韌體") &&
+            cJSON_AddStringToObject(root, "unique_id", unique) &&
+            cJSON_AddStringToObject(root, "device_class", "firmware") &&
+            cJSON_AddStringToObject(root, "entity_category", "config") &&
+            cJSON_AddStringToObject(root, "state_topic", state_topic) &&
+            cJSON_AddStringToObject(root, "command_topic", command) &&
+            cJSON_AddStringToObject(root, "payload_install", "install") &&
+            cJSON_AddStringToObject(root, "availability_topic", availability) &&
+            cJSON_AddStringToObject(root, "title", "BlueNest") &&
+            cJSON_AddStringToObject(root, "release_url", "https://github.com/sunnylinisme/bluenest-esp32/releases/latest") &&
+            cJSON_AddNumberToObject(root, "qos", 1) && cJSON_AddBoolToObject(root, "retain", false);
+        char *json = valid ? cJSON_PrintUnformatted(root) : NULL;
+        cJSON_Delete(root);
+        if (!json) return ESP_ERR_NO_MEM;
+        discovery_id = mqtt_relay_enqueue_raw(topic, json, 1, true);
+        free(json);
+    }
+    fw_update_state_t fw;
+    fw_update_get(&fw);
+    char payload[160];
+    char percent[12] = "null";
+    if (fw.in_progress && fw.percent >= 0) snprintf(percent, sizeof(percent), "%d", fw.percent);
+    snprintf(payload, sizeof(payload),
+             "{\"installed_version\":\"%s\",\"latest_version\":\"%s\",\"in_progress\":%s,\"update_percentage\":%s}",
+             fw.installed, fw.latest[0] ? fw.latest : fw.installed, fw.in_progress ? "true" : "false", percent);
+    int state_id = mqtt_relay_enqueue_raw(state_topic, payload, 1, true);
+    return discovery_id >= 0 && state_id >= 0 ? ESP_OK : ESP_FAIL;
+}
+
 static esp_err_t mqtt_relay_publish_unpair(const char *client_id, const char *base,
     const char *availability, const char *id)
 {
@@ -1397,6 +1447,7 @@ esp_err_t mqtt_relay_publish_presence(bool force)
     esp_err_t error = connected ? ESP_OK : ESP_ERR_INVALID_STATE;
     if (connected) error = mqtt_relay_publish_away_delay(client_id, base, availability,
         &info, snapshot.core.config.away_delay_seconds);
+    if (connected && force) (void)mqtt_relay_publish_firmware(client_id, base, availability, true);
     for (int i = 0; connected && i < PRESENCE_MAX_PHONES; ++i) {
         const presence_identity_t *phone = &snapshot.core.config.phones[i];
         const presence_link_t *link = &snapshot.core.links[i];
@@ -1484,6 +1535,18 @@ static void mqtt_relay_worker(void *arg)
             mqtt_relay_publish_retained_status();
             (void)mqtt_relay_publish_presence(true);
         }
+        mqtt_relay_lock();
+        const bool fw = s_fw_pending && s_ctx.mqtt_connected;
+        char fw_client[PROVISION_MQTT_CLIENT_ID_MAX + 1], fw_base[PROVISION_MQTT_BASE_TOPIC_MAX + 1];
+        char fw_avail[MQTT_RELAY_TOPIC_MAX];
+        if (fw) {
+            s_fw_pending = false;
+            strlcpy(fw_client, s_ctx.config.mqtt_client_id, sizeof(fw_client));
+            strlcpy(fw_base, s_ctx.config.mqtt_base_topic, sizeof(fw_base));
+            strlcpy(fw_avail, s_ctx.availability_topic, sizeof(fw_avail));
+        }
+        mqtt_relay_unlock();
+        if (fw) (void)mqtt_relay_publish_firmware(fw_client, fw_base, fw_avail, false);
         if (publish_retained || apply_delay) {
             mqtt_relay_lock();
             s_ctx.worker_busy = false;
@@ -1690,6 +1753,11 @@ static void mqtt_relay_event_handler(void *handler_args,
             mqtt_relay_lock(); s_ctx.mqtt_connected = false; mqtt_relay_unlock();
             mqtt_relay_emit_event(MQTT_RELAY_EVENT_FAILED); return;
         }
+        char firmware_command_topic[MQTT_RELAY_TOPIC_MAX];
+        mqtt_relay_lock();
+        snprintf(firmware_command_topic, sizeof(firmware_command_topic), "%s/command/firmware", s_ctx.config.mqtt_base_topic);
+        mqtt_relay_unlock();
+        (void)esp_mqtt_client_subscribe(event->client, firmware_command_topic, 1);
         mqtt_relay_notify_worker();
         mqtt_relay_emit_event(MQTT_RELAY_EVENT_CONNECTED);
         return;
@@ -1750,6 +1818,16 @@ static void mqtt_relay_event_handler(void *handler_args,
                        (size_t)event->current_data_offset, event->retain != 0, phone_id)) {
             esp_err_t error = presence_client_forget(phone_id);
             if (error != ESP_OK) ESP_LOGW("MQTT_PRESENCE", "unpair request rejected: %s", esp_err_to_name(error));
+        } else {
+            char firmware_topic[MQTT_RELAY_TOPIC_MAX];
+            snprintf(firmware_topic, sizeof(firmware_topic), "%s/command/firmware", base_topic);
+            if (!event->retain && event->current_data_offset == 0 &&
+                (size_t)event->topic_len == strlen(firmware_topic) &&
+                memcmp(event->topic, firmware_topic, event->topic_len) == 0 &&
+                event->data_len == 7 && event->total_data_len == 7 && memcmp(event->data, "install", 7) == 0) {
+                esp_err_t error = fw_update_install();
+                if (error != ESP_OK) ESP_LOGW("MQTT_PRESENCE", "firmware install rejected: %s", esp_err_to_name(error));
+            }
         }
         return;
     }
@@ -2245,4 +2323,10 @@ void mqtt_relay_get_connection_status(mqtt_relay_connection_status_t *out)
 
     };
     mqtt_relay_unlock();
+}
+
+void mqtt_relay_firmware_changed(void)
+{
+    s_fw_pending = true;
+    mqtt_relay_notify_worker();
 }

@@ -17,7 +17,8 @@ Firmware for an **ESP32** (tested on ESP32-PICO-D4) that detects whether phones 
 ## Flashing
 
 - **Browser (recommended):** open the [web installer](https://sunnylinisme.github.io/bluenest-esp32/) in desktop Chrome or Edge, connect the ESP32 over USB and click install. Erase on a new device; don't erase to keep existing pairings.
-- **Manual:** download from [Releases](../../releases). Write `*.factory.bin` at `0x0` for a new device, or `*.app.bin` at `0x10000` to update and keep pairings. Use 115200 baud.
+- **Manual:** download from [Releases](../../releases). Write `*.factory.bin` at `0x0` for a new device (115200 baud).
+- **Updates (no USB):** Home Assistant shows a firmware update entity; BlueNest checks GitHub every 6 hours and installs with one click. You can also upload `*.app.bin` under "更新韌體" on the device web page. Settings and pairings are kept, and a build that fails to boot rolls back automatically.
 
 ## First setup
 

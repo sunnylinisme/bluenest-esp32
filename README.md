@@ -34,15 +34,22 @@ ESP32 藍牙在家偵測，給 Home Assistant 用。
 | 檔案 | 用途 | 寫入位址 |
 |---|---|---|
 | `bluenest-x.y.z.factory.bin` | 新機完整安裝（含 bootloader 與分區表） | `0x0` |
-| `bluenest-x.y.z.app.bin` | 已在使用的裝置更新，保留配對與設定 | `0x10000` |
+| `bluenest-x.y.z.app.bin` | 在設定頁「更新韌體」上傳用 | — |
 
 ```text
 pip install esptool
-# 新機
+# 新機（會清除設定與配對）
 esptool --chip esp32 -p COM3 -b 115200 write-flash 0x0 bluenest-x.y.z.factory.bin
-# 更新（保留配對）
-esptool --chip esp32 -p COM3 -b 115200 write-flash 0x10000 bluenest-x.y.z.app.bin
 ```
+
+### 更新韌體（不用接 USB）
+
+裝好之後，更新都可以無線完成，設定與配對會保留：
+
+- **Home Assistant**：BlueNest 每 6 小時檢查一次 GitHub。有新版時，HA 的「韌體」會顯示可更新，按「安裝」即可。
+- **設定頁**：管理區的「更新韌體」，上傳 `bluenest-x.y.z.app.bin`。
+
+更新後若新版開機失敗，會自動退回原本的版本。BlueNest 需要能連上網際網路，HA 才會看到新版。
 
 部分板子在 460800 baud 下會連線失敗，建議用 115200。
 

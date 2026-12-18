@@ -50,8 +50,12 @@ def test_partition_table_preserves_required_offsets_and_app_size():
         "Flags": "",
     }
     assert partitions["phy_init"]["Offset"] == "0xf000"
-    assert partitions["factory"]["Offset"] == "0x10000"
-    assert partitions["factory"]["Size"] == "0x200000"
+    # ota_0 sits where the old factory app was, so existing devices keep booting.
+    assert partitions["ota_0"]["Offset"] == "0x10000"
+    assert partitions["ota_0"]["Size"] == "0x1F0000"
+    assert partitions["otadata"]["Offset"] == "0x200000"
+    assert partitions["ota_1"]["Offset"] == "0x240000"
+    assert partitions["ota_1"]["Size"] == "0x1C0000"
 
 
 def test_provision_nvs_and_coredump_follow_factory_application():
@@ -107,7 +111,7 @@ def test_component_manifest_uses_official_mqtt_and_cjson_dependencies():
 def test_all_partition_extents_are_sorted_non_overlapping_and_fit_flash():
     extents = _partition_extents()
 
-    assert [name for _, _, name in extents] == ["nvs", "phy_init", "factory", "provision", "coredump"]
+    assert [name for _, _, name in extents] == ["nvs", "phy_init", "ota_0", "otadata", "provision", "coredump", "ota_1"]
     assert all(current_start >= previous_end for (_, previous_end, _), (current_start, _, _) in zip(extents, extents[1:]))
     assert extents[-1][1] <= 0x400000
 

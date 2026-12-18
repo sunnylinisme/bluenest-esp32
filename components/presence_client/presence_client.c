@@ -52,6 +52,8 @@ static uint64_t s_forget_retry_at;
 static esp_err_t s_forget_error;
 static presence_client_boot_held_callback_t s_button_callback;
 static void *s_button_context;
+static presence_client_boot_held_callback_t s_press_callback;
+static void *s_press_context;
 
 typedef enum { EV_SYNC, EV_CONNECT, EV_DISCONNECT, EV_ENC, EV_ADV_DONE, EV_FORGET, EV_NAME } event_kind_t;
 typedef struct {
@@ -487,7 +489,12 @@ static void presence_task(void *argument)
         if (pressed) {
             if (!pressed_at) pressed_at = now;
             if (!fired && now - pressed_at >= 3000) { fired = true; callback = s_button_callback; context = s_button_context; }
-        } else { pressed_at = 0; fired = false; }
+        } else {
+            if (pressed_at && !fired && now - pressed_at >= 30 && now - pressed_at < 1500) {
+                callback = s_press_callback; context = s_press_context;
+            }
+            pressed_at = 0; fired = false;
+        }
         unlock();
         if (callback) callback(context);
     }
@@ -629,6 +636,9 @@ esp_err_t presence_client_set_away_delay(uint32_t seconds)
 
 esp_err_t presence_client_register_boot_held_callback(presence_client_boot_held_callback_t callback, void *context)
 { lock(); s_button_callback = callback; s_button_context = context; unlock(); return ESP_OK; }
+
+esp_err_t presence_client_register_button_press_callback(presence_client_boot_held_callback_t callback, void *context)
+{ lock(); s_press_callback = callback; s_press_context = context; unlock(); return ESP_OK; }
 
 esp_err_t presence_client_request_enroll(void)
 {

@@ -191,3 +191,6 @@ void mqtt_relay_get_connection_status(mqtt_relay_connection_status_t *out);
 #ifdef __cplusplus
 }
 #endif
+
+/* Republish the Home Assistant firmware update state. Safe from any task. */
+void mqtt_relay_firmware_changed(void);

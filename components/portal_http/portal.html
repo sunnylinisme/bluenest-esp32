@@ -231,6 +231,15 @@
           </div>
           <button class="button button-secondary" id="restart" type="button">重新啟動</button>
         </section>
+        <section class="management-item">
+          <div>
+            <h3>更新韌體</h3>
+            <p>選擇 GitHub Release 的 <code>bluenest-x.y.z.app.bin</code>。上傳完成後裝置會自動重新啟動並套用；設定與配對都會保留。新版開機失敗會自動退回目前版本。</p>
+            <input id="ota-file" type="file" accept=".bin,application/octet-stream">
+            <p id="ota-status" class="presence-note" role="status" aria-live="polite"></p>
+          </div>
+          <button class="button button-secondary" id="ota-upload" type="button">上傳韌體</button>
+        </section>
 
 
 
