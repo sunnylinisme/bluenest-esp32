@@ -2,9 +2,6 @@
 
 ## 0.6.9 — 2026-12-18
 
-**更新後所有手機都要重新配對一次**（iPhone 先在藍牙設定「忘記」舊裝置，再於設定頁新增配對）。
-**All phones must be paired again after updating** (forget the old device in iPhone Bluetooth settings first).
-
 - 藍牙改用 NimBLE。修正：重連時加密逾時或中斷，舊版會自動刪除配對金鑰，手機明明在範圍內卻永遠連不上；現在金鑰會保留，下次自動連回。
 - 手機上限 4 → 5；可用記憶體約 30 KB → 60 KB。
 - 只模擬鍵盤，不再模擬滑鼠；藍牙名稱改為 BlueNest-XXXX。
