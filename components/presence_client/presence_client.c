@@ -1,11 +1,22 @@
+/* BLE presence on NimBLE.
+ *
+ * Phones bond with BlueNest as a HID accessory; iOS then reconnects on its own
+ * whenever it is in range. A phone is home while its encrypted link is up.
+ *
+ * Bond keys are owned by this module: NimBLE never deletes a bond because an
+ * encryption attempt failed or timed out (Bluedroid did, which silently broke
+ * phones that left range mid-reconnect). Bonds are deleted only by an explicit
+ * unpair, or by a repeat pairing the user started inside the enrollment window.
+ */
 #include "presence_client.h"
 #include "presence_server.h"
 #include "platform_identity.h"
-#include "esp_bt.h"
-#include "esp_bt_main.h"
-#include "esp_gap_ble_api.h"
-#include "esp_gattc_api.h"
-#include "esp_gatt_common_api.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/ble_store.h"
+#include "host/util/util.h"
+#include "services/gap/ble_svc_gap.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -19,51 +30,49 @@
 #include <stdlib.h>
 #include <string.h>
 
+void ble_store_config_init(void);
+
+#define PASSKEY 123456
+#define MAX_BONDS 8
+#define STACK_MARKER 2   /* presence/stack: 2 = NimBLE bond store */
+
 static const char *TAG = "PRESENCE";
 static SemaphoreHandle_t s_mutex;
 static QueueHandle_t s_events;
 static presence_core_t s_core;
-static bool s_initialized, s_advertising, s_adv_pending, s_adv_configured;
-static uint8_t s_adv_ready;
+static bool s_initialized, s_synced, s_advertising, s_adv_configured;
+static uint8_t s_own_addr_type;
 static uint64_t s_enroll_until, s_adv_retry_at;
 static int s_bonds, s_boot_bonds, s_auth_error;
 static esp_err_t s_store_error;
-static esp_gatt_if_t s_name_gatt_if = ESP_GATT_IF_NONE;
 static uint32_t s_overflows;
 static uint8_t s_forget_requested;
-static bool s_removal_sent;
 static uint64_t s_forget_retry_at;
 static esp_err_t s_forget_error;
 static presence_client_boot_held_callback_t s_button_callback;
 static void *s_button_context;
 
-typedef enum { LINK_UP, LINK_DOWN, AUTH, ADV_DATA, ADV_START, ADV_STOP, SECURITY, FORGET_REQUEST, BOND_REMOVED,
-               NAME_REG, NAME_CONNECT, NAME_DISCONNECT, NAME_OPEN, NAME_MTU, NAME_READ } event_kind_t;
+typedef enum { EV_SYNC, EV_CONNECT, EV_DISCONNECT, EV_ENC, EV_ADV_DONE, EV_FORGET, EV_NAME } event_kind_t;
 typedef struct {
     event_kind_t kind;
-    uint8_t address[6];
-    uint16_t conn_id;
+    uint16_t conn;
     int status;
-    bool success;
+    uint8_t address[6];        /* identity address, display (big-endian) order */
     uint16_t length;
     uint8_t name[PRESENCE_NAME_BYTES + 4];
 } presence_event_t;
-typedef struct { bool used; uint16_t conn_id; uint8_t address[6]; uint64_t expires; } pending_link_t;
-static pending_link_t s_links[PRESENCE_MAX_PHONES];
-typedef enum { NAME_WAIT_AUTH, NAME_OPENING, NAME_WAIT_MTU, NAME_READING, NAME_DONE } name_stage_t;
-typedef struct {
-    bool used;
-    uint8_t address[6];
-    esp_ble_addr_type_t address_type;
-    uint16_t conn_id;
-    name_stage_t stage;
-    uint64_t deadline;
-} name_probe_t;
-static name_probe_t s_name_probes[PRESENCE_MAX_PHONES];
+
+/* One entry per live link, from connect until disconnect. */
+typedef struct { bool used, secured, name_done; uint16_t conn; uint8_t address[6]; uint64_t expires; } link_t;
+static link_t s_links[PRESENCE_MAX_PHONES];
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 static void lock(void) { xSemaphoreTake(s_mutex, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mutex); }
+static void to_display(const ble_addr_t *a, uint8_t out[6]) { for (int i = 0; i < 6; ++i) out[i] = a->val[5 - i]; }
+static bool display_is(const ble_addr_t *a, const uint8_t d[6])
+{ for (int i = 0; i < 6; ++i) if (a->val[5 - i] != d[i]) return false; return true; }
+#define HEX6(a) a[0], a[1], a[2], a[3], a[4], a[5]
 
 static esp_err_t save_config(void)
 {
@@ -85,221 +94,178 @@ static int count_phones(void)
     return count;
 }
 
+static bool enrolling(void) { return now_ms() < s_enroll_until && count_phones() < PRESENCE_PHONE_LIMIT; }
+
 static bool allowed_peer(const uint8_t address[6])
 {
     if (s_core.config.forget_pending && !memcmp(s_core.config.forget_address, address, 6)) return false;
     for (unsigned i = 0; i < s_core.config.retired_count; ++i)
         if (!memcmp(s_core.config.retired[i], address, 6)) return false;
-    return presence_core_find(&s_core, address) >= 0 ||
-           (now_ms() < s_enroll_until && count_phones() < PRESENCE_PHONE_LIMIT);
+    return presence_core_find(&s_core, address) >= 0 || enrolling();
 }
 
-static void post_event(presence_event_t event)
+static int bond_count(void)
 {
-    if (s_events && xQueueSend(s_events, &event, 0) != pdTRUE) {
+    int count = 0;
+    return ble_store_util_count(BLE_STORE_OBJ_TYPE_PEER_SEC, &count) == 0 ? count : -1;
+}
+
+/* Finds the stored bond for a display-order identity address. */
+static bool find_bond(const uint8_t address[6], ble_addr_t *out)
+{
+    ble_addr_t peers[MAX_BONDS];
+    int count = 0;
+    if (ble_store_util_bonded_peers(peers, &count, MAX_BONDS) != 0) return false;
+    for (int i = 0; i < count; ++i) if (display_is(&peers[i], address)) { *out = peers[i]; return true; }
+    return false;
+}
+
+static link_t *link_by_conn(uint16_t conn)
+{
+    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) if (s_links[i].used && s_links[i].conn == conn) return &s_links[i];
+    return NULL;
+}
+
+static void post_event(const presence_event_t *event)
+{
+    if (s_events && xQueueSend(s_events, event, 0) != pdTRUE) {
         __atomic_add_fetch(&s_overflows, 1, __ATOMIC_RELAXED);
-        if (event.kind == LINK_UP || event.kind == AUTH) (void)esp_ble_gap_disconnect(event.address);
+        if (event->kind == EV_CONNECT || event->kind == EV_ENC)
+            (void)ble_gap_terminate(event->conn, BLE_ERR_REM_USER_CONN_TERM);
     }
 }
 
-static void link_event(bool connected, uint16_t conn_id, const uint8_t address[6])
-{
-    presence_event_t event = {.kind = connected ? LINK_UP : LINK_DOWN, .conn_id = conn_id};
-    memcpy(event.address, address, 6);
-    post_event(event);
-}
+/* ---------- NimBLE callbacks (host task): translate and queue ---------- */
 
-static void gap_event(esp_gap_ble_cb_event_t type, esp_ble_gap_cb_param_t *p)
+static int gap_event(struct ble_gap_event *event, void *arg);
+
+static int name_read_cb(uint16_t conn, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
 {
-    presence_event_t event = {0};
-    switch (type) {
-    case ESP_GAP_BLE_ADV_DATA_SET_COMPLETE_EVT:
-        event.kind = ADV_DATA; event.status = 1; event.success = p->adv_data_cmpl.status == ESP_BT_STATUS_SUCCESS; break;
-    case ESP_GAP_BLE_ADV_DATA_RAW_SET_COMPLETE_EVT:
-        event.kind = ADV_DATA; event.status = 1; event.success = p->adv_data_raw_cmpl.status == ESP_BT_STATUS_SUCCESS; break;
-    case ESP_GAP_BLE_SCAN_RSP_DATA_SET_COMPLETE_EVT:
-        event.kind = ADV_DATA; event.status = 2; event.success = p->scan_rsp_data_cmpl.status == ESP_BT_STATUS_SUCCESS; break;
-    case ESP_GAP_BLE_ADV_START_COMPLETE_EVT:
-        event.kind = ADV_START; event.success = p->adv_start_cmpl.status == ESP_BT_STATUS_SUCCESS; break;
-    case ESP_GAP_BLE_ADV_STOP_COMPLETE_EVT:
-        event.kind = ADV_STOP; break;
-    case ESP_GAP_BLE_SEC_REQ_EVT:
-        event.kind = SECURITY; memcpy(event.address, p->ble_security.ble_req.bd_addr, 6); break;
-    case ESP_GAP_BLE_REMOVE_BOND_DEV_COMPLETE_EVT:
-        event.kind = BOND_REMOVED; event.success = p->remove_bond_dev_cmpl.status == ESP_BT_STATUS_SUCCESS;
-        event.status = p->remove_bond_dev_cmpl.status;
-        memcpy(event.address, p->remove_bond_dev_cmpl.bd_addr, 6); break;
-    case ESP_GAP_BLE_AUTH_CMPL_EVT:
-        event.kind = AUTH; event.success = p->ble_security.auth_cmpl.success;
-        event.status = p->ble_security.auth_cmpl.fail_reason;
-        memcpy(event.address, p->ble_security.auth_cmpl.bd_addr, 6); break;
-    default: return;
+    (void)arg;
+    if (error->status == BLE_HS_EDONE) return 0;
+    presence_event_t e = {.kind = EV_NAME, .conn = conn, .status = error->status};
+    if (error->status == 0 && attr && attr->om) {
+        uint16_t len = OS_MBUF_PKTLEN(attr->om);
+        if (len > sizeof(e.name)) len = sizeof(e.name);
+        if (ble_hs_mbuf_to_flat(attr->om, e.name, len, &e.length) != 0) e.length = 0;
     }
-    post_event(event);
+    post_event(&e);
+    return BLE_HS_EDONE;   /* first match is enough */
 }
 
-/* Only GAP Device Name (0x2A00) is read. No ANCS discovery or subscriptions. */
-static void name_gatt_event(esp_gattc_cb_event_t type, esp_gatt_if_t interface,
-                            esp_ble_gattc_cb_param_t *p)
+static int gap_event(struct ble_gap_event *event, void *arg)
 {
-    presence_event_t event = {0};
-    switch (type) {
-    case ESP_GATTC_REG_EVT:
-        event.kind = NAME_REG; event.conn_id = interface; event.success = p->reg.status == ESP_GATT_OK; break;
-    case ESP_GATTC_CONNECT_EVT:
-        event.kind = NAME_CONNECT; event.conn_id = p->connect.conn_id;
-        event.status = p->connect.ble_addr_type; memcpy(event.address, p->connect.remote_bda, 6); break;
-    case ESP_GATTC_DISCONNECT_EVT:
-        event.kind = NAME_DISCONNECT; event.conn_id = p->disconnect.conn_id;
-        memcpy(event.address, p->disconnect.remote_bda, 6); break;
-    case ESP_GATTC_OPEN_EVT:
-        event.kind = NAME_OPEN; event.conn_id = p->open.conn_id; event.status = p->open.status;
-        memcpy(event.address, p->open.remote_bda, 6); break;
-    case ESP_GATTC_CFG_MTU_EVT:
-        event.kind = NAME_MTU; event.conn_id = p->cfg_mtu.conn_id; event.status = p->cfg_mtu.status; break;
-    case ESP_GATTC_READ_CHAR_EVT:
-        event.kind = NAME_READ; event.conn_id = p->read.conn_id; event.status = p->read.status;
-        event.length = p->read.value_len < sizeof(event.name) ? p->read.value_len : sizeof(event.name);
-        if (event.length && p->read.value) memcpy(event.name, p->read.value, event.length);
-        else event.length = 0;
-        break;
-    default: return;
-    }
-    post_event(event);
-}
-
-static void read_peer_name(name_probe_t *probe)
-{
-    esp_bt_uuid_t uuid = {.len = ESP_UUID_LEN_16, .uuid.uuid16 = 0x2a00};
-    probe->stage = NAME_READING;
-    if (esp_ble_gattc_read_by_type(s_name_gatt_if, probe->conn_id, 1, 0xffff,
-                                  &uuid, ESP_GATT_AUTH_REQ_NONE) != ESP_OK) {
-        probe->stage = NAME_DONE;
-        ESP_LOGW(TAG, "device name request unavailable; kept saved name");
+    (void)arg;
+    struct ble_gap_conn_desc desc;
+    presence_event_t e = {0};
+    switch (event->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status != 0) { e.kind = EV_ADV_DONE; post_event(&e); return 0; }
+        e.kind = EV_CONNECT; e.conn = event->connect.conn_handle;
+        if (ble_gap_conn_find(e.conn, &desc) == 0) to_display(&desc.peer_id_addr, e.address);
+        post_event(&e);
+        return 0;
+    case BLE_GAP_EVENT_DISCONNECT:
+        e.kind = EV_DISCONNECT; e.conn = event->disconnect.conn.conn_handle; e.status = event->disconnect.reason;
+        to_display(&event->disconnect.conn.peer_id_addr, e.address);
+        post_event(&e);
+        return 0;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        e.kind = EV_ADV_DONE; post_event(&e); return 0;
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        e.kind = EV_ENC; e.conn = event->enc_change.conn_handle; e.status = event->enc_change.status;
+        if (ble_gap_conn_find(e.conn, &desc) == 0) {
+            to_display(&desc.peer_id_addr, e.address);
+            if (e.status == 0 && !(desc.sec_state.encrypted && desc.sec_state.bonded)) e.status = BLE_HS_EAUTHEN;
+        }
+        post_event(&e);
+        return 0;
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+        if (event->passkey.params.action == BLE_SM_IOACT_DISP) {
+            struct ble_sm_io io = {.action = BLE_SM_IOACT_DISP, .passkey = PASSKEY};
+            (void)ble_sm_inject_io(event->passkey.conn_handle, &io);
+        }
+        return 0;
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        /* The phone lost its keys and wants to pair again. Only honoured while the
+           user has the enrollment window open; otherwise the old bond is kept. */
+        if (__atomic_load_n(&s_enroll_until, __ATOMIC_RELAXED) > now_ms() &&
+            ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            ESP_LOGW(TAG, "repeat pairing accepted inside enrollment window");
+            (void)ble_store_util_delete_peer(&desc.peer_id_addr);
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
+        ESP_LOGW(TAG, "repeat pairing refused (enrollment closed); bond kept");
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
+    default:
+        return 0;
     }
 }
 
-static void process_name_event(const presence_event_t *e)
+static int store_status(struct ble_store_status_event *event, void *arg)
 {
-    if (e->kind == NAME_REG) {
-        if (e->success) s_name_gatt_if = e->conn_id;
+    (void)arg;
+    /* Never evict a phone's bond to make room; refuse the new one instead. */
+    ESP_LOGW(TAG, "bond store full (event=%d); new bond refused", event->event_code);
+    return BLE_HS_ESTORE_CAP;
+}
+
+static void on_sync(void)
+{
+    if (ble_hs_util_ensure_addr(0) != 0 || ble_hs_id_infer_auto(0, &s_own_addr_type) != 0) {
+        ESP_LOGE(TAG, "no usable BLE address");
         return;
     }
-    name_probe_t *probe = NULL;
-    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-        name_probe_t *candidate = &s_name_probes[i];
-        if (!candidate->used) continue;
-        bool by_address = e->kind == NAME_CONNECT || e->kind == NAME_OPEN || e->kind == NAME_DISCONNECT;
-        if (by_address ? !memcmp(candidate->address, e->address, 6) : candidate->conn_id == e->conn_id) {
-            probe = candidate; break;
-        }
-    }
-    if (e->kind == NAME_CONNECT) {
-        if (probe) return;
-        for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-            if (s_name_probes[i].used) continue;
-            probe = &s_name_probes[i];
-            *probe = (name_probe_t){.used = true, .conn_id = e->conn_id,
-                .address_type = e->status, .stage = NAME_WAIT_AUTH};
-            memcpy(probe->address, e->address, 6);
-            break;
-        }
-        return;
-    }
-    if (!probe) return;
-    if (e->kind == NAME_DISCONNECT) {
-        if (probe->conn_id == e->conn_id) memset(probe, 0, sizeof(*probe));
-    } else if (e->kind == NAME_OPEN && probe->stage == NAME_OPENING) {
-        if (e->status != ESP_GATT_OK) { probe->stage = NAME_DONE; return; }
-        probe->conn_id = e->conn_id;
-        probe->stage = NAME_WAIT_MTU;
-        if (esp_ble_gattc_send_mtu_req(s_name_gatt_if, probe->conn_id) != ESP_OK) read_peer_name(probe);
-    } else if (e->kind == NAME_MTU && probe->stage == NAME_WAIT_MTU) {
-        read_peer_name(probe);
-    } else if (e->kind == NAME_READ && probe->stage == NAME_READING) {
-        probe->stage = NAME_DONE;
-        int slot = presence_core_find(&s_core, probe->address);
-        if (slot < 0 || !s_core.links[slot].connected) return;
-        presence_core_t before = s_core;
-        if (e->status == ESP_GATT_OK && presence_core_apply_peer_name(&s_core, slot, e->name,
-                e->length, (s_core.config.custom_names & (1U << slot)) != 0)) {
-            if (before.revision != s_core.revision && save_config() != ESP_OK) s_core = before;
-            else ESP_LOGI(TAG, "phone slot=%d device name read successfully", slot + 1);
-        } else ESP_LOGW(TAG, "phone slot=%d device name unavailable status=%d; kept saved name", slot + 1, e->status);
-    }
+    presence_event_t e = {.kind = EV_SYNC};
+    post_event(&e);
 }
 
-static void tick_name_probes(uint64_t now)
-{
-    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-        name_probe_t *probe = &s_name_probes[i];
-        if (!probe->used || probe->stage == NAME_DONE) continue;
-        int slot = presence_core_find(&s_core, probe->address);
-        if (slot < 0 || !s_core.links[slot].connected) continue;
-        if (s_core.config.custom_names & (1U << slot)) { probe->stage = NAME_DONE; continue; }
-        if (probe->deadline && now >= probe->deadline) {
-            probe->stage = NAME_DONE;
-            ESP_LOGW(TAG, "phone slot=%d name lookup timed out; presence unaffected", slot + 1);
-            continue;
-        }
-        if (probe->stage != NAME_WAIT_AUTH || s_name_gatt_if == ESP_GATT_IF_NONE) continue;
-        esp_ble_gatt_creat_conn_params_t connection = {0};
-        memcpy(connection.remote_bda, probe->address, 6);
-        connection.remote_addr_type = probe->address_type;
-        connection.own_addr_type = BLE_ADDR_TYPE_PUBLIC;
-        connection.is_direct = true;
-        probe->stage = NAME_OPENING;
-        probe->deadline = now + 15000;
-        if (esp_ble_gattc_enh_open(s_name_gatt_if, &connection) != ESP_OK) probe->stage = NAME_DONE;
-    }
-}
+static void on_reset(int reason) { ESP_LOGW(TAG, "BLE host reset reason=%d", reason); s_synced = false; s_advertising = false; }
+
+static void host_task(void *arg) { (void)arg; nimble_port_run(); nimble_port_freertos_deinit(); }
+
+/* ---------- presence task: all state changes happen here, under lock ---------- */
 
 static void import_bonds(void)
 {
-    int count = esp_ble_get_bond_device_num();
-    if (count < 0 || count > 15) { s_store_error = ESP_FAIL; return; }
+    ble_addr_t peers[MAX_BONDS];
+    int count = 0;
+    if (ble_store_util_bonded_peers(peers, &count, MAX_BONDS) != 0) { s_store_error = ESP_FAIL; return; }
     s_bonds = count;
-    if (!count) return;
-    esp_ble_bond_dev_t *bonds = calloc((size_t)count, sizeof(*bonds));
-    if (!bonds) { s_store_error = ESP_ERR_NO_MEM; return; }
-    if (esp_ble_get_bond_device_list(&count, bonds) != ESP_OK) { free(bonds); s_store_error = ESP_FAIL; return; }
     bool changed = false;
     for (int i = 0; i < count; ++i) {
-        if (presence_core_find(&s_core, bonds[i].bd_addr) >= 0) continue;
-        if (presence_core_add(&s_core, bonds[i].bd_addr, now_ms()) >= 0) changed = true;
+        uint8_t a[6]; to_display(&peers[i], a);
+        bool retired = false;
+        for (unsigned r = 0; r < s_core.config.retired_count; ++r) retired |= !memcmp(s_core.config.retired[r], a, 6);
+        if (retired || presence_core_find(&s_core, a) >= 0) continue;
+        if (presence_core_add(&s_core, a, now_ms()) >= 0) changed = true;
     }
     if (changed) (void)save_config();
-    memset(bonds, 0, (size_t)count * sizeof(*bonds));
-    free(bonds);
-}
-
-static bool bond_exists(const uint8_t address[6], bool *exists)
-{
-    int count = esp_ble_get_bond_device_num();
-    if (count < 0 || count > 15) return false;
-    *exists = false;
-    if (!count) return true;
-    esp_ble_bond_dev_t *bonds = calloc((size_t)count, sizeof(*bonds));
-    if (!bonds) return false;
-    esp_err_t error = esp_ble_get_bond_device_list(&count, bonds);
-    if (error == ESP_OK) for (int i = 0; i < count; ++i)
-        *exists |= !memcmp(bonds[i].bd_addr, address, 6);
-    memset(bonds, 0, (size_t)count * sizeof(*bonds)); free(bonds);
-    return error == ESP_OK;
-}
-
-static void finish_forget(void)
-{
-    presence_core_t before = s_core;
-    if (!presence_core_finish_forget(&s_core)) { s_forget_error = ESP_ERR_INVALID_STATE; return; }
-    s_forget_error = save_config();
-    if (s_forget_error != ESP_OK) { s_core = before; ++s_core.revision; }
-    else {
-        s_bonds = esp_ble_get_bond_device_num();
-        ESP_LOGI(TAG, "requested phone unpaired; other phones preserved");
+    for (int i = 0; i < count; ++i) {
+        uint8_t a[6]; to_display(&peers[i], a);
+        ESP_LOGI(TAG, "bond %d addr=%02x%02x%02x%02x%02x%02x type=%u slot=%d", i, HEX6(a), peers[i].type,
+                 presence_core_find(&s_core, a) + 1);
     }
-    s_removal_sent = false;
-    s_forget_retry_at = now_ms() + 5000;
+    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
+        if (!s_core.config.phones[i].used) continue;
+        ble_addr_t found;
+        if (!find_bond(s_core.config.phones[i].address, &found))
+            ESP_LOGW(TAG, "phone slot=%d has no bond keys; it must be paired again", i + 1);
+    }
+}
+
+/* Logs a refused link at most once per 10 s per address. */
+static void log_refused(const uint8_t address[6], const char *where)
+{
+    static uint8_t last[6];
+    static uint64_t last_at;
+    uint64_t now = now_ms();
+    if (!memcmp(last, address, 6) && now - last_at < 10000) return;
+    memcpy(last, address, 6); last_at = now;
+    ble_addr_t found;
+    ESP_LOGW(TAG, "refused %s addr=%02x%02x%02x%02x%02x%02x bonded=%d slot=%d phones=%d bonds=%d",
+             where, HEX6(address), find_bond(address, &found), presence_core_find(&s_core, address) + 1,
+             count_phones(), bond_count());
 }
 
 static void tick_forget(uint64_t now)
@@ -318,104 +284,137 @@ static void tick_forget(uint64_t now)
         }
     }
     if (!s_core.config.forget_pending) return;
-    /* A persisted intent is recovered after power loss; keys are never cleared en masse. */
-    bool exists;
-    if (!bond_exists(s_core.config.forget_address, &exists)) { s_forget_retry_at = now + 5000; return; }
-    if (!exists) { finish_forget(); return; }
-    (void)esp_ble_gap_disconnect(s_core.config.forget_address);
-    s_forget_error = esp_ble_remove_bond_device(s_core.config.forget_address);
-    s_removal_sent = s_forget_error == ESP_OK;
-    s_forget_retry_at = now + (s_removal_sent ? 10000 : 5000);
+    /* A persisted intent is recovered after power loss; only this phone's keys are removed. */
+    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i)
+        if (s_links[i].used && !memcmp(s_links[i].address, s_core.config.forget_address, 6))
+            (void)ble_gap_terminate(s_links[i].conn, BLE_ERR_REM_USER_CONN_TERM);
+    ble_addr_t bond;
+    if (find_bond(s_core.config.forget_address, &bond) && ble_store_util_delete_peer(&bond) != 0) {
+        s_forget_error = ESP_FAIL; s_forget_retry_at = now + 5000; ++s_core.revision; return;
+    }
+    presence_core_t before = s_core;
+    if (!presence_core_finish_forget(&s_core)) { s_forget_error = ESP_ERR_INVALID_STATE; return; }
+    s_forget_error = save_config();
+    if (s_forget_error != ESP_OK) { s_core = before; ++s_core.revision; s_forget_retry_at = now + 5000; return; }
+    s_bonds = bond_count();
+    ESP_LOGI(TAG, "requested phone unpaired; other phones preserved");
+    s_forget_retry_at = now + 5000;
+}
+
+static void start_name_read(link_t *link)
+{
+    int slot = presence_core_find(&s_core, link->address);
+    if (slot < 0 || (s_core.config.custom_names & (1U << slot))) { link->name_done = true; return; }
+    if (ble_gattc_read_by_uuid(link->conn, 1, 0xffff, BLE_UUID16_DECLARE(0x2A00), name_read_cb, NULL) != 0) {
+        link->name_done = true;
+        ESP_LOGW(TAG, "device name request unavailable; kept saved name");
+    }
 }
 
 static void process_event(const presence_event_t *e)
 {
-    if (e->kind >= NAME_REG) { process_name_event(e); return; }
     switch (e->kind) {
-    case FORGET_REQUEST: {
+    case EV_SYNC:
+        s_synced = true;
+        import_bonds();
+        if (!s_boot_bonds) s_boot_bonds = s_bonds;
+        break;
+    case EV_FORGET: {
         if (s_core.config.forget_pending && !memcmp(s_core.config.forget_address, e->address, 6)) break;
         int slot = presence_core_find(&s_core, e->address);
-        if (slot >= 0 && !(s_forget_requested & (1U << slot))) {
-            s_forget_requested |= 1U << slot;
-            ++s_core.revision;
-        }
+        if (slot >= 0 && !(s_forget_requested & (1U << slot))) { s_forget_requested |= 1U << slot; ++s_core.revision; }
         break;
     }
-    case BOND_REMOVED:
-        if (s_core.config.forget_pending && !memcmp(e->address, s_core.config.forget_address, 6)) {
-            if (e->success) finish_forget();
-            else { s_removal_sent = false; s_forget_error = ESP_FAIL; s_forget_retry_at = now_ms() + 5000; ++s_core.revision; }
-        }
-        break;
-    case ADV_DATA:
-        if (e->success) s_adv_ready |= e->status;
-        break;
-    case ADV_START:
-        s_adv_pending = false; s_advertising = e->success; break;
-    case ADV_STOP:
-        s_advertising = false; s_adv_pending = false; break;
-    case SECURITY: {
-        bool allowed = allowed_peer(e->address);
-        (void)esp_ble_gap_security_rsp((uint8_t *)e->address, allowed);
-        if (!allowed) (void)esp_ble_gap_disconnect((uint8_t *)e->address);
-        break;
-    }
-    case LINK_UP:
-        s_advertising = false; s_adv_pending = false;
-        if (!allowed_peer(e->address)) { (void)esp_ble_gap_disconnect((uint8_t *)e->address); break; }
-        for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-            if (s_links[i].used && s_links[i].conn_id != e->conn_id) continue;
-            if (s_links[i].used && !memcmp(s_links[i].address, e->address, 6)) return;
-            if (s_links[i].used)
-                (void)presence_core_disconnect(&s_core, s_links[i].address, s_links[i].conn_id, now_ms());
-            s_links[i] = (pending_link_t){.used = true, .conn_id = e->conn_id, .expires = now_ms() + 30000};
-            memcpy(s_links[i].address, e->address, 6);
-            ESP_LOGI(TAG, "BLE link opened conn=%u", e->conn_id);
-            return;
-        }
-        (void)esp_ble_gap_disconnect((uint8_t *)e->address);
-        break;
-    case LINK_DOWN:
-        for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-            if (s_links[i].used && s_links[i].conn_id == e->conn_id && !memcmp(s_links[i].address, e->address, 6))
-                s_links[i].used = false;
-        }
-        (void)presence_core_disconnect(&s_core, e->address, e->conn_id, now_ms());
-        ESP_LOGI(TAG, "BLE link closed conn=%u", e->conn_id);
-        break;
-    case AUTH:
-        for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-            if (!s_links[i].used || memcmp(s_links[i].address, e->address, 6)) continue;
-            if (!e->success || !allowed_peer(e->address)) {
-                s_auth_error = e->status;
-                (void)esp_ble_gap_disconnect((uint8_t *)e->address);
-                break;
-            }
-            int slot = presence_core_find(&s_core, e->address);
-            if (slot < 0) {
-                presence_core_t before = s_core;
-                slot = presence_core_add(&s_core, e->address, now_ms());
-                if (slot < 0 || save_config() != ESP_OK) {
-                    s_core = before;
-                    (void)esp_ble_gap_disconnect((uint8_t *)e->address);
-                    break;
-                }
-                s_enroll_until = 0;
-            }
-            (void)presence_core_connect(&s_core, e->address, s_links[i].conn_id);
-            presence_server_invalidate_cache(e->address);
-            s_links[i].expires = 0;
-            s_auth_error = 0;
-            s_bonds = esp_ble_get_bond_device_num();
-            esp_ble_conn_update_params_t params = {.min_int = 48, .max_int = 72, .latency = 0, .timeout = 600};
-            memcpy(params.bda, e->address, 6);
-            (void)esp_ble_gap_update_conn_params(&params);
-            ESP_LOGI(TAG, "phone slot=%d authenticated; presence=home", slot + 1);
+    case EV_ADV_DONE:
+        s_advertising = false; break;
+    case EV_CONNECT: {
+        s_advertising = false;   /* a connection ends advertising */
+        link_t *slot = NULL;
+        for (int i = 0; i < PRESENCE_MAX_PHONES && !slot; ++i) if (!s_links[i].used) slot = &s_links[i];
+        if (!slot || !allowed_peer(e->address)) {
+            log_refused(e->address, "link");
+            (void)ble_gap_terminate(e->conn, BLE_ERR_REM_USER_CONN_TERM);
             break;
         }
+        *slot = (link_t){.used = true, .conn = e->conn, .expires = now_ms() + 30000};
+        memcpy(slot->address, e->address, 6);
+        ESP_LOGI(TAG, "BLE link opened conn=%u", e->conn);
+        (void)ble_gap_security_initiate(e->conn);
         break;
-    default: break;
     }
+    case EV_ENC: {
+        link_t *link = link_by_conn(e->conn);
+        if (!link) break;
+        memcpy(link->address, e->address, 6);   /* identity is known only after pairing */
+        if (e->status != 0 || !allowed_peer(e->address)) {
+            /* The bond is never touched here: a timeout at the edge of range must not unpair a phone. */
+            ESP_LOGW(TAG, "encryption failed status=%d; bond kept", e->status);
+            log_refused(e->address, "auth");
+            s_auth_error = e->status;
+            (void)ble_gap_terminate(e->conn, BLE_ERR_REM_USER_CONN_TERM);
+            break;
+        }
+        int slot = presence_core_find(&s_core, e->address);
+        if (slot < 0) {
+            presence_core_t before = s_core;
+            slot = presence_core_add(&s_core, e->address, now_ms());
+            if (slot < 0 || save_config() != ESP_OK) {
+                s_core = before;
+                (void)ble_gap_terminate(e->conn, BLE_ERR_REM_USER_CONN_TERM);
+                break;
+            }
+            s_enroll_until = 0;
+        }
+        (void)presence_core_connect(&s_core, e->address, e->conn);
+        link->secured = true; link->expires = 0;
+        s_auth_error = 0;
+        s_bonds = bond_count();
+        struct ble_gap_upd_params params = {.itvl_min = 48, .itvl_max = 72, .latency = 0,
+            .supervision_timeout = 600, .min_ce_len = 0, .max_ce_len = 0};
+        (void)ble_gap_update_params(e->conn, &params);
+        ESP_LOGI(TAG, "phone slot=%d authenticated; presence=home", slot + 1);
+        start_name_read(link);
+        break;
+    }
+    case EV_DISCONNECT: {
+        link_t *link = link_by_conn(e->conn);
+        if (link) {
+            (void)presence_core_disconnect(&s_core, link->address, e->conn, now_ms());
+            memset(link, 0, sizeof(*link));
+        }
+        (void)presence_core_disconnect(&s_core, e->address, e->conn, now_ms());
+        ESP_LOGI(TAG, "BLE link closed conn=%u reason=0x%x", e->conn, e->status);
+        break;
+    }
+    case EV_NAME: {
+        link_t *link = link_by_conn(e->conn);
+        if (!link || link->name_done) break;
+        link->name_done = true;
+        int slot = presence_core_find(&s_core, link->address);
+        if (slot < 0 || !s_core.links[slot].connected) break;
+        presence_core_t before = s_core;
+        if (e->status == 0 && presence_core_apply_peer_name(&s_core, slot, e->name, e->length,
+                (s_core.config.custom_names & (1U << slot)) != 0)) {
+            if (before.revision != s_core.revision && save_config() != ESP_OK) s_core = before;
+            else ESP_LOGI(TAG, "phone slot=%d device name read successfully", slot + 1);
+        } else ESP_LOGW(TAG, "phone slot=%d device name unavailable status=%d; kept saved name", slot + 1, e->status);
+        break;
+    }
+    }
+}
+
+static void configure_advertising(void)
+{
+    struct ble_hs_adv_fields fields = {0};
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.appearance = 0x03C1; fields.appearance_is_present = 1;   /* keyboard */
+    fields.uuids16 = (ble_uuid16_t[]){BLE_UUID16_INIT(0x1812)};
+    fields.num_uuids16 = 1; fields.uuids16_is_complete = 1;
+    struct ble_hs_adv_fields scan = {0};
+    const char *name = ble_svc_gap_device_name();
+    scan.name = (const uint8_t *)name; scan.name_len = strlen(name); scan.name_is_complete = 1;
+    scan.tx_pwr_lvl_is_present = 1; scan.tx_pwr_lvl = BLE_HS_ADV_TX_PWR_LVL_AUTO;
+    if (ble_gap_adv_set_fields(&fields) == 0 && ble_gap_adv_rsp_set_fields(&scan) == 0) s_adv_configured = true;
 }
 
 static void presence_task(void *argument)
@@ -433,77 +432,65 @@ static void presence_task(void *argument)
         uint32_t overflows = __atomic_load_n(&s_overflows, __ATOMIC_RELAXED);
         if (overflows != seen_overflows) {
             seen_overflows = overflows;
-            for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
-                if (!s_links[i].used) continue;
-                (void)presence_core_disconnect(&s_core, s_links[i].address, s_links[i].conn_id, now);
-                (void)esp_ble_gap_disconnect(s_links[i].address);
-            }
+            for (int i = 0; i < PRESENCE_MAX_PHONES; ++i)
+                if (s_links[i].used) (void)ble_gap_terminate(s_links[i].conn, BLE_ERR_REM_USER_CONN_TERM);
             ESP_LOGE(TAG, "BLE event overflow; reconnecting links to avoid stale home state");
         }
         presence_core_tick(&s_core, now);
-        tick_forget(now);
-        tick_name_probes(now);
+        if (s_synced) tick_forget(now);
         for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
             if (s_links[i].used && s_links[i].expires && now >= s_links[i].expires) {
-                (void)esp_ble_gap_disconnect(s_links[i].address);
+                (void)ble_gap_terminate(s_links[i].conn, BLE_ERR_REM_USER_CONN_TERM);
                 s_links[i].expires = now + 30000;
             }
         }
-        if (!s_adv_configured && presence_server_is_ready()) {
-            /* Original HID-only advertisement: no ANCS solicitation or subscription. */
-            static uint8_t hid_uuid[] = {0xfb,0x34,0x9b,0x5f,0x80,0,0,0x80,0,0x10,0,0,0x12,0x18,0,0};
-            esp_ble_adv_data_t data = {.set_scan_rsp = false, .include_name = false,
-                .include_txpower = false, .service_uuid_len = sizeof(hid_uuid), .p_service_uuid = hid_uuid,
-                .flag = ESP_BLE_ADV_FLAG_GEN_DISC | ESP_BLE_ADV_FLAG_BREDR_NOT_SPT};
-            esp_ble_adv_data_t scan = {.set_scan_rsp = true, .include_name = true, .include_txpower = true};
-            if (esp_ble_gap_config_adv_data(&data) == ESP_OK && esp_ble_gap_config_adv_data(&scan) == ESP_OK)
-                s_adv_configured = true;
-        }
+        if (s_synced && !s_adv_configured) configure_advertising();
         int connected = 0;
         for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) connected += s_links[i].used;
         bool want_adv = connected < PRESENCE_PHONE_LIMIT && (count_phones() > 0 || now < s_enroll_until);
-        if (want_adv && !s_advertising && !s_adv_pending && s_adv_ready == 3 && now >= s_adv_retry_at) {
-            esp_ble_adv_params_t params = {.adv_int_min = 160, .adv_int_max = 240,
-                .adv_type = ADV_TYPE_IND, .own_addr_type = BLE_ADDR_TYPE_PUBLIC,
-                .channel_map = ADV_CHNL_ALL, .adv_filter_policy = ADV_FILTER_ALLOW_SCAN_ANY_CON_ANY};
+        if (s_synced && s_adv_configured && want_adv && !ble_gap_adv_active() && now >= s_adv_retry_at) {
+            struct ble_gap_adv_params params = {.conn_mode = BLE_GAP_CONN_MODE_UND,
+                .disc_mode = BLE_GAP_DISC_MODE_GEN, .itvl_min = 160, .itvl_max = 240};
             s_adv_retry_at = now + 1000;
-            if (esp_ble_gap_start_advertising(&params) == ESP_OK) s_adv_pending = true;
-        } else if (!want_adv && s_advertising && !s_adv_pending) {
-            if (esp_ble_gap_stop_advertising() == ESP_OK) s_adv_pending = true;
+            s_advertising = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL) == 0;
+        } else if (!want_adv && ble_gap_adv_active()) {
+            (void)ble_gap_adv_stop();
+            s_advertising = false;
         }
         bool pressed = gpio_get_level(CONFIG_PRESENCE_SETUP_GPIO) == 0;
         presence_client_boot_held_callback_t callback = NULL;
         void *context = NULL;
         if (pressed) {
             if (!pressed_at) pressed_at = now;
-            if (!fired && now - pressed_at >= 3000) {
-                fired = true; callback = s_button_callback; context = s_button_context;
-            }
+            if (!fired && now - pressed_at >= 3000) { fired = true; callback = s_button_callback; context = s_button_context; }
         } else { pressed_at = 0; fired = false; }
         unlock();
         if (callback) callback(context);
     }
 }
 
-static esp_err_t configure_security(void)
+/* Bluedroid bonds cannot be carried over. On the first NimBLE boot the old
+   phone list is retired (so its HA entities are removed) and phones pair again. */
+static void migrate_from_bluedroid(void)
 {
-    esp_ble_auth_req_t auth = ESP_LE_AUTH_REQ_SC_MITM_BOND;
-    esp_ble_io_cap_t io = ESP_IO_CAP_OUT;
-    uint8_t size = 16, keys = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
-    uint8_t only = ESP_BLE_ONLY_ACCEPT_SPECIFIED_AUTH_ENABLE, oob = ESP_BLE_OOB_DISABLE;
-    uint32_t pin = 123456;
-    esp_err_t err;
-#define SET_SECURITY(kind, value) do { err = esp_ble_gap_set_security_param(kind, &(value), sizeof(value)); if (err != ESP_OK) return err; } while (0)
-    SET_SECURITY(ESP_BLE_SM_SET_STATIC_PASSKEY, pin);
-    SET_SECURITY(ESP_BLE_SM_AUTHEN_REQ_MODE, auth);
-    SET_SECURITY(ESP_BLE_SM_IOCAP_MODE, io);
-    SET_SECURITY(ESP_BLE_SM_MAX_KEY_SIZE, size);
-    SET_SECURITY(ESP_BLE_SM_ONLY_ACCEPT_SPECIFIED_SEC_AUTH, only);
-    SET_SECURITY(ESP_BLE_SM_OOB_SUPPORT, oob);
-    SET_SECURITY(ESP_BLE_SM_SET_INIT_KEY, keys);
-    SET_SECURITY(ESP_BLE_SM_SET_RSP_KEY, keys);
-#undef SET_SECURITY
-    return ESP_OK;
+    nvs_handle_t handle;
+    uint8_t marker = 0;
+    if (nvs_open("presence", NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_get_u8(handle, "stack", &marker) == ESP_OK && marker == STACK_MARKER) { nvs_close(handle); return; }
+    int moved = 0;
+    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
+        if (!s_core.config.phones[i].used) continue;
+        uint8_t address[6]; memcpy(address, s_core.config.phones[i].address, 6);
+        if (!(presence_core_begin_forget(&s_core, address) && presence_core_finish_forget(&s_core))) {
+            presence_core_cancel_forget(&s_core);
+            memset(&s_core.config.phones[i], 0, sizeof(s_core.config.phones[i]));
+            s_core.config.custom_names &= ~(1U << i);
+        }
+        ++moved;
+    }
+    if (save_config() == ESP_OK && nvs_set_u8(handle, "stack", STACK_MARKER) == ESP_OK) (void)nvs_commit(handle);
+    nvs_close(handle);
+    if (moved) ESP_LOGW(TAG, "switched to NimBLE: %d phone(s) must be paired again", moved);
 }
 
 esp_err_t presence_client_init(void)
@@ -536,35 +523,33 @@ esp_err_t presence_client_init(void)
     } else if (err != ESP_ERR_NVS_NOT_FOUND) return err;
     presence_core_init(&s_core, config.schema ? &config : NULL, now_ms());
     if (migrated && save_config() != ESP_OK) return s_store_error;
-    ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT));
-    esp_bt_controller_config_t controller = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_bt_controller_init(&controller));
-    ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_BLE));
-    esp_bluedroid_config_t bluedroid = BT_BLUEDROID_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_bluedroid_init_with_cfg(&bluedroid));
-    ESP_ERROR_CHECK(esp_bluedroid_enable());
-    import_bonds();
-    s_boot_bonds = s_bonds;
-    ESP_ERROR_CHECK(esp_ble_gap_register_callback(gap_event));
-    ESP_ERROR_CHECK(esp_ble_gattc_register_callback(name_gatt_event));
-    ESP_ERROR_CHECK(esp_ble_gattc_app_register(0x51));
-    ESP_ERROR_CHECK(esp_ble_gatt_set_local_mtu(100));
+    migrate_from_bluedroid();
+
+    ESP_ERROR_CHECK(nimble_port_init());
+    ble_hs_cfg.sync_cb = on_sync;
+    ble_hs_cfg.reset_cb = on_reset;
+    ble_hs_cfg.store_status_cb = store_status;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_ONLY;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ESP_ERROR_CHECK(presence_server_init());
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_STA));
     char name[32];
-    snprintf(name, sizeof(name), "IOS-ANCS-" ANCS_DEVICE_FAMILY "-%02X%02X", mac[4], mac[5]);
-    ESP_ERROR_CHECK(esp_ble_gap_set_device_name(name));
-    ESP_ERROR_CHECK(configure_security());
-    (void)esp_ble_gap_config_local_privacy(true);
-    presence_server_set_link_callback(link_event);
-    ESP_ERROR_CHECK(presence_server_init());
+    snprintf(name, sizeof(name), "BlueNest-%02X%02X", mac[4], mac[5]);
+    if (ble_svc_gap_device_name_set(name) != 0 || ble_svc_gap_device_appearance_set(0x03C1) != 0) return ESP_FAIL;
+    ble_store_config_init();
     gpio_config_t button = {.pin_bit_mask = 1ULL << CONFIG_PRESENCE_SETUP_GPIO,
         .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE};
     ESP_ERROR_CHECK(gpio_config(&button));
     s_initialized = true;
     if (xTaskCreate(presence_task, "presence_ble", 6144, NULL, 5, NULL) != pdPASS) return ESP_ERR_NO_MEM;
-    ESP_LOGI(TAG, "presence-only initialized; imported bonds=%d max_phones=%d", s_bonds, PRESENCE_PHONE_LIMIT);
+    nimble_port_freertos_init(host_task);
+    ESP_LOGI(TAG, "presence-only initialized on NimBLE; max_phones=%d", PRESENCE_PHONE_LIMIT);
     return ESP_OK;
 }
 
@@ -620,16 +605,18 @@ esp_err_t presence_client_set_away_delay(uint32_t seconds)
 
 esp_err_t presence_client_register_boot_held_callback(presence_client_boot_held_callback_t callback, void *context)
 { lock(); s_button_callback = callback; s_button_context = context; unlock(); return ESP_OK; }
+
 esp_err_t presence_client_request_enroll(void)
 {
     if (!s_initialized) return ESP_ERR_INVALID_STATE;
     lock();
     esp_err_t err = count_phones() < PRESENCE_PHONE_LIMIT ? ESP_OK : ESP_ERR_NO_MEM;
-    if (err == ESP_OK) s_enroll_until = now_ms() + 120000;
+    if (err == ESP_OK) __atomic_store_n(&s_enroll_until, now_ms() + 120000, __ATOMIC_RELAXED);
     unlock(); return err;
 }
 
-uint32_t presence_client_ble_passkey(void) { return 123456; }
+uint32_t presence_client_ble_passkey(void) { return PASSKEY; }
+
 presence_client_status_t presence_client_get_status(void)
 {
     presence_snapshot_t snapshot; presence_client_snapshot(&snapshot);
@@ -645,11 +632,7 @@ presence_client_status_t presence_client_get_status(void)
         .advertising = snapshot.advertising};
 }
 
-
-
 bool presence_client_enroll_active(void) { return presence_client_get_status().enroll_active; }
-
-
 int presence_client_bond_count(void) { return presence_client_get_status().bond_count; }
 bool presence_client_has_bond(void) { return presence_client_bond_count() > 0; }
 bool presence_client_is_connected(void) { return presence_client_get_status().connected; }
@@ -657,7 +640,7 @@ bool presence_client_is_connected(void) { return presence_client_get_status().co
 esp_err_t presence_client_forget(const char *id)
 {
     if (!s_initialized || !id) return ESP_ERR_INVALID_STATE;
-    presence_event_t event = {.kind = FORGET_REQUEST};
+    presence_event_t event = {.kind = EV_FORGET};
     bool found = false;
     lock();
     for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {

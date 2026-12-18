@@ -6,7 +6,7 @@
 /* Storage slots: fixed by the NVS schema-2 blob layout, do not change. */
 #define PRESENCE_MAX_PHONES 5
 /* Phones that may actually be enrolled/connected (heap-bound on ESP32). */
-#define PRESENCE_PHONE_LIMIT 4
+#define PRESENCE_PHONE_LIMIT 5
 #define PRESENCE_NAME_BYTES 64
 #define PRESENCE_CONFIG_SCHEMA 2
 
