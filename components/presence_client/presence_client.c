@@ -442,7 +442,17 @@ static void presence_task(void *argument)
         for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
             if (s_links[i].used && !s_links[i].secured && s_links[i].sec_at && now >= s_links[i].sec_at) {
                 s_links[i].sec_at = 0;
-                (void)ble_gap_security_initiate(s_links[i].conn);
+                struct ble_gap_conn_desc d;
+                if (ble_gap_conn_find(s_links[i].conn, &d) == 0 && d.sec_state.encrypted && d.sec_state.bonded) {
+                    /* The phone encrypted with its bond but the ENC_CHANGE event never
+                     * reached us; accept the link instead of re-requesting security. */
+                    presence_event_t enc = {.kind = EV_ENC, .conn = s_links[i].conn, .status = 0};
+                    to_display(&d.peer_id_addr, enc.address);
+                    ESP_LOGI(TAG, "conn=%u already encrypted; accepting", s_links[i].conn);
+                    process_event(&enc);
+                } else {
+                    (void)ble_gap_security_initiate(s_links[i].conn);
+                }
             }
             if (s_links[i].used && s_links[i].expires && now >= s_links[i].expires) {
                 (void)ble_gap_terminate(s_links[i].conn, BLE_ERR_REM_USER_CONN_TERM);
