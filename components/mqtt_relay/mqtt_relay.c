@@ -1021,9 +1021,11 @@ typedef struct {
 static const mqtt_relay_diag_sensor_t s_diag_sensors[] = {
     {"wifi_ssid", "Wi-Fi SSID", "{{ value_json.wifi_ssid }}", ",\"icon\":\"mdi:wifi\""},
     {"wifi_ip", "IP 位址", "{{ value_json.wifi_ip }}", ",\"icon\":\"mdi:ip-network\""},
-    /* Boot time instead of a counter: no periodic republish needed. */
+    /* HA derives boot time from uptime, so the result wobbles by a second.
+       Keep the shown value unless it moved by more than 10 s (a real reboot). */
     {"last_boot", "上次啟動",
-     "{{ (now() - timedelta(seconds=value_json.uptime_seconds | int(0))).replace(microsecond=0).isoformat() }}",
+     "{% set t = (now() - timedelta(seconds=value_json.uptime_seconds | int(0))).replace(microsecond=0) %}"
+     "{{ this.state if (as_timestamp(t) - as_timestamp(this.state, 0)) | abs <= 10 else t.isoformat() }}",
      ",\"device_class\":\"timestamp\""},
 };
 #define MQTT_RELAY_DIAG_SENSOR_COUNT (sizeof(s_diag_sensors) / sizeof(s_diag_sensors[0]))

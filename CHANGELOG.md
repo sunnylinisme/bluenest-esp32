@@ -1,5 +1,10 @@
 # 修改紀錄
 
+## 0.7.2 — 2026-12-22
+
+- 修正 HA「上次啟動」每隔幾分鐘就多一筆活動紀錄；現在只有真的重開機才會更新。
+- Fixed the "last boot" sensor logging a new HA activity entry every few minutes; it now changes only on a real reboot.
+
 ## 0.7.1 — 2026-12-18
 
 第一個公開版本。
