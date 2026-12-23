@@ -10,7 +10,7 @@ Firmware for an **ESP32** (tested on ESP32-PICO-D4) that detects whether phones 
 
 - Up to **5 phones**, each with its own name and home/away state.
 - A phone is home once its encrypted BLE link is authenticated; it is away after staying disconnected longer than the away delay (1–3600 s, default 120, adjustable from HA or the web page).
-- Home Assistant gets per-phone trackers and unpair buttons, "add phone" and restart buttons, the away delay, and diagnostics (Wi-Fi SSID, IP address, last boot). The device page shows model, firmware version, MAC and a "Visit" link to the web page.
+- Home Assistant gets per-phone trackers and unpair buttons, "add phone" and restart buttons, the away delay, and diagnostics (Wi-Fi SSID, IP address, Wi-Fi signal, Bluetooth signal per phone, last boot). The device page shows model, firmware version, MAC and a "Visit" link to the web page.
 - Traditional Chinese web page, reachable at the device IP on your LAN: Wi-Fi/MQTT settings, phone names, away delay, pairing/unpairing, restart and full reset.
 - Phone notifications are never read or forwarded; there is no audio service.
 

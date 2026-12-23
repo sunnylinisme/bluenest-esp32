@@ -222,9 +222,14 @@ function renderPhones(status) {
     row.state.textContent = phone.state === 'home' ? '在家' : phone.state === 'not_home' ? '離家' : '確認中';
     row.state.dataset.state = phone.state;
     row.unpair.disabled = !!phone.unpair_pending;
-    row.detail.textContent = phone.unpair_pending ? '正在解除此手機配對' : phone.connected ? '藍牙已驗證連線' : phone.away_remaining_seconds > 0
+    row.detail.textContent = phone.unpair_pending ? '正在解除此手機配對' : phone.connected ? '藍牙已連線' + signalText(phone.rssi, -70, -85) : phone.away_remaining_seconds > 0
       ? '藍牙未連線・' + phone.away_remaining_seconds + ' 秒後判定離家' : '藍牙未連線';
   }
+}
+
+function signalText(rssi, good, fair) {
+  if (!rssi) return '';
+  return '・訊號' + (rssi >= good ? '良好' : rssi >= fair ? '普通' : '偏弱') + '（' + rssi + ' dBm）';
 }
 
 function applyStatus(status) {
@@ -234,7 +239,7 @@ function applyStatus(status) {
   const family = status.device_family || 'ESP32';
   $('device-name').textContent = apName + ' · ' + (status.firmware_version || '');
   if (document.body?.dataset) document.body.dataset.mqttConnected = system.mqtt_connected ? 'true' : 'false';
-  updateTile('status-wifi', runtime.sta_has_ip ? 'ready' : 'pending', runtime.sta_has_ip ? '已連線' : '連線中', config.wifi_ssid || '尚未設定 Wi-Fi');
+  updateTile('status-wifi', runtime.sta_has_ip ? 'ready' : 'pending', runtime.sta_has_ip ? '已連線' : '連線中', (config.wifi_ssid || '尚未設定 Wi-Fi') + signalText(runtime.wifi_rssi, -65, -75));
   updateTile('status-mqtt', system.mqtt_connected ? 'ready' : 'pending', system.mqtt_connected ? '已連線' : '尚未連線', system.mqtt_connected ? mqttEndpoint(config) : mqttErrorDetail(system, config));
   const connected = phones.filter(phone => phone.connected).length;
   const home = phones.filter(phone => phone.state === 'home').length;

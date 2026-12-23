@@ -13,6 +13,7 @@ typedef struct {
     esp_err_t store_error;
     uint8_t forget_requested;
     esp_err_t forget_error;
+    int8_t rssi[PRESENCE_MAX_PHONES]; /* dBm per phone slot; 0 = not connected / unknown */
 } presence_snapshot_t;
 
 void presence_client_snapshot(presence_snapshot_t *out);

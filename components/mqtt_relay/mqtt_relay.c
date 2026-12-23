@@ -1021,6 +1021,13 @@ typedef struct {
 static const mqtt_relay_diag_sensor_t s_diag_sensors[] = {
     {"wifi_ssid", "Wi-Fi SSID", "{{ value_json.wifi_ssid }}", ",\"icon\":\"mdi:wifi\""},
     {"wifi_ip", "IP 位址", "{{ value_json.wifi_ip }}", ",\"icon\":\"mdi:ip-network\""},
+    /* Shown value only moves on a 5 dB change, to keep HA history quiet. */
+    {"wifi_rssi", "Wi-Fi 訊號強度",
+     "{% set r = value_json.wifi_rssi | int(0) %}"
+     "{% set old = this.state | int(0) %}"
+     "{{ none if r == 0 else old if old != 0 and (r - old) | abs < 5 else r }}",
+     ",\"device_class\":\"signal_strength\",\"state_class\":\"measurement\""
+     ",\"unit_of_measurement\":\"dBm\",\"icon\":\"mdi:wifi\""},
     /* HA derives boot time from uptime, so the result wobbles by a second.
        Keep the shown value unless it moved by more than 10 s (a real reboot). */
     {"last_boot", "上次啟動",
@@ -1353,14 +1360,69 @@ static esp_err_t mqtt_relay_cleanup_retired(const presence_config_t *config,
         sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
         snprintf(topic, sizeof(topic), "homeassistant/button/%s/phone_%s_unpair/config", client_id, id);
         sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
-        const char *suffixes[] = {"state", "attributes", "command/unpair"};
-        for (unsigned j = 0; j < 3; ++j) {
+        snprintf(topic, sizeof(topic), "homeassistant/sensor/%s/phone_%s_rssi/config", client_id, id);
+        sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
+        const char *suffixes[] = {"state", "attributes", "command/unpair", "rssi"};
+        for (unsigned j = 0; j < 4; ++j) {
             snprintf(topic, sizeof(topic), "%s/phones/%s/%s", base, id, suffixes[j]);
             sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
         }
         if (sent) { pending[free_slot].used = true; memcpy(pending[free_slot].address, config->retired[i], 6); }
     }
     return config->retired_count ? ESP_ERR_NOT_FINISHED : ESP_OK;
+}
+
+static volatile bool s_rssi_paused;   /* set while all entities are being cleared */
+
+/* Separate sensor per phone, at most once a minute and only on a 5 dB change,
+   so signal noise never touches the home/away entity. Caller holds publish_mutex. */
+static void mqtt_relay_publish_rssi(const presence_snapshot_t *snapshot, const char *client_id,
+    const char *base, const char *availability, bool force)
+{
+    static struct { bool used; uint8_t address[6]; int8_t rssi; } sent[PRESENCE_MAX_PHONES];
+    static int64_t next_at;
+    const int64_t now = esp_timer_get_time();
+    if (s_rssi_paused || (!force && now < next_at)) return;
+    next_at = now + 60 * 1000000LL;
+    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
+        const presence_identity_t *phone = &snapshot->core.config.phones[i];
+        if (!phone->used) { sent[i].used = false; continue; }
+        char id[13], topic[MQTT_RELAY_DISCOVERY_TOPIC_MAX], state_topic[MQTT_RELAY_TOPIC_MAX];
+        presence_phone_id(phone->address, id);
+        snprintf(state_topic, sizeof(state_topic), "%s/phones/%s/rssi", base, id);
+        const bool fresh = force || !sent[i].used || memcmp(sent[i].address, phone->address, 6);
+        if (fresh) {
+            char unique[PROVISION_MQTT_CLIENT_ID_MAX + 40], device_id[PROVISION_MQTT_CLIENT_ID_MAX + 32];
+            snprintf(topic, sizeof(topic), "homeassistant/sensor/%s/phone_%s_rssi/config", client_id, id);
+            snprintf(device_id, sizeof(device_id), "%s_phone_%s", client_id, id);
+            snprintf(unique, sizeof(unique), "%s_rssi", device_id);
+            cJSON *root = cJSON_CreateObject();
+            cJSON *device = root ? cJSON_AddObjectToObject(root, "device") : NULL;
+            cJSON *ids = device ? cJSON_AddArrayToObject(device, "identifiers") : NULL;
+            bool valid = ids && cJSON_AddItemToArray(ids, cJSON_CreateString(device_id)) &&
+                cJSON_AddStringToObject(root, "name", "藍牙訊號強度") &&
+                cJSON_AddStringToObject(root, "icon", "mdi:bluetooth") &&
+                cJSON_AddStringToObject(root, "unique_id", unique) &&
+                cJSON_AddStringToObject(root, "state_topic", state_topic) &&
+                cJSON_AddStringToObject(root, "availability_topic", availability) &&
+                cJSON_AddStringToObject(root, "device_class", "signal_strength") &&
+                cJSON_AddStringToObject(root, "state_class", "measurement") &&
+                cJSON_AddStringToObject(root, "unit_of_measurement", "dBm") &&
+                cJSON_AddStringToObject(root, "entity_category", "diagnostic");
+            char *json = valid ? cJSON_PrintUnformatted(root) : NULL;
+            cJSON_Delete(root);
+            const bool ok = json && mqtt_relay_enqueue_raw(topic, json, 1, true) >= 0;
+            free(json);
+            if (!ok) { sent[i].used = false; continue; }
+        }
+        const int8_t rssi = snapshot->rssi[i];
+        if (!fresh && (rssi == sent[i].rssi || (rssi && sent[i].rssi && abs(rssi - sent[i].rssi) < 5))) continue;
+        char payload[8] = "None";   /* HA shows "unknown" while the phone is not connected */
+        if (rssi) snprintf(payload, sizeof(payload), "%d", rssi);
+        if (mqtt_relay_enqueue_raw(state_topic, payload, 1, true) < 0) { sent[i].used = false; continue; }
+        sent[i].used = true; sent[i].rssi = rssi;
+        memcpy(sent[i].address, phone->address, 6);
+    }
 }
 
 esp_err_t mqtt_relay_clear_all_entities(void)
@@ -1377,6 +1439,7 @@ esp_err_t mqtt_relay_clear_all_entities(void)
     strlcpy(availability, s_ctx.availability_topic, sizeof(availability));
     mqtt_relay_unlock();
     if (!connected) return ESP_ERR_INVALID_STATE;
+    s_rssi_paused = true;
     char topic[MQTT_RELAY_TOPIC_MAX];
     bool sent = true;
     for (int i = 0; snapshot.initialized && i < PRESENCE_MAX_PHONES; ++i) {
@@ -1387,9 +1450,13 @@ esp_err_t mqtt_relay_clear_all_entities(void)
         sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
         snprintf(topic, sizeof(topic), "homeassistant/button/%s/phone_%s_unpair/config", client_id, id);
         sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
+        snprintf(topic, sizeof(topic), "homeassistant/sensor/%s/phone_%s_rssi/config", client_id, id);
+        sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
         snprintf(topic, sizeof(topic), "%s/phones/%s/state", base, id);
         sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
         snprintf(topic, sizeof(topic), "%s/phones/%s/attributes", base, id);
+        sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
+        snprintf(topic, sizeof(topic), "%s/phones/%s/rssi", base, id);
         sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
     }
     const char *bridge[] = {"button/%s/enroll/config", "button/%s/restart/config",
@@ -1408,8 +1475,9 @@ esp_err_t mqtt_relay_clear_all_entities(void)
     sent &= mqtt_relay_enqueue_raw(topic, "", 1, true) >= 0;
     sent &= mqtt_relay_enqueue_raw(state_topic, "", 1, true) >= 0;
     sent &= mqtt_relay_enqueue_raw(availability, "", 1, true) >= 0;
-    if (!sent) return ESP_FAIL;
-    return mqtt_relay_wait_outbox_empty() ? ESP_OK : ESP_ERR_TIMEOUT;
+    if (sent && mqtt_relay_wait_outbox_empty()) return ESP_OK;
+    s_rssi_paused = false;
+    return sent ? ESP_ERR_TIMEOUT : ESP_FAIL;
 }
 
 esp_err_t mqtt_relay_publish_presence(bool force)
@@ -1443,6 +1511,7 @@ esp_err_t mqtt_relay_publish_presence(bool force)
        never be acknowledged: a self-sustaining flood of ~20 messages/s. */
     esp_err_t cleanup = connected && snapshot.core.config.retired_count
         ? mqtt_relay_cleanup_retired(&snapshot.core.config, client_id, base) : ESP_OK;
+    if (connected) mqtt_relay_publish_rssi(&snapshot, client_id, base, availability, force);
     if (!force && snapshot.core.revision == last_revision) {
         xSemaphoreGive(publish_mutex); return cleanup;
     }
@@ -1496,9 +1565,11 @@ esp_err_t mqtt_relay_publish_presence(bool force)
         if (mqtt_relay_enqueue_raw(state_topic, state, 1, true) < 0) error = ESP_FAIL;
         bool forgetting = (snapshot.forget_requested & (1U << i)) ||
             (snapshot.core.config.forget_pending && !memcmp(snapshot.core.config.forget_address, phone->address, 6));
+        /* No live link flag here: a brief BLE drop would touch the HA entity and
+           reset its "x minutes ago" even though the phone never left home. */
         char attributes[256];
-        snprintf(attributes, sizeof(attributes), "{\"connected\":%s,\"away_delay_seconds\":%u,\"phone_id\":\"%s\",\"unpair_pending\":%s,\"unpair_error\":%d}",
-                 link->connected ? "true" : "false", (unsigned)snapshot.core.config.away_delay_seconds, id,
+        snprintf(attributes, sizeof(attributes), "{\"away_delay_seconds\":%u,\"phone_id\":\"%s\",\"unpair_pending\":%s,\"unpair_error\":%d}",
+                 (unsigned)snapshot.core.config.away_delay_seconds, id,
                  forgetting ? "true" : "false", snapshot.forget_error);
         if (mqtt_relay_enqueue_raw(attributes_topic, attributes, 1, true) < 0) error = ESP_FAIL;
     }

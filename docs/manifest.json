@@ -1,6 +1,6 @@
 {
   "name": "BlueNest",
-  "version": "0.7.2",
+  "version": "0.7.5",
   "home_assistant_domain": "mqtt",
   "new_install_prompt_erase": true,
   "builds": [
@@ -8,19 +8,19 @@
       "chipFamily": "ESP32",
       "parts": [
         {
-          "path": "firmware/bluenest-0.7.2.bootloader.bin",
+          "path": "firmware/bluenest-0.7.5.bootloader.bin",
           "offset": 4096
         },
         {
-          "path": "firmware/bluenest-0.7.2.partitions.bin",
+          "path": "firmware/bluenest-0.7.5.partitions.bin",
           "offset": 32768
         },
         {
-          "path": "firmware/bluenest-0.7.2.otadata.bin",
+          "path": "firmware/bluenest-0.7.5.otadata.bin",
           "offset": 2097152
         },
         {
-          "path": "firmware/bluenest-0.7.2.app.bin",
+          "path": "firmware/bluenest-0.7.5.app.bin",
           "offset": 65536
         }
       ]

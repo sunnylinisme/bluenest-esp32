@@ -1,5 +1,12 @@
 # 修改紀錄
 
+## 0.7.5 — 2026-12-23
+
+- 新增每支手機的「藍牙訊號強度」與 ESP32 的「Wi-Fi 訊號強度」，HA 與設定頁都看得到。
+- 手機藍牙短暫斷線又連回時，HA 不再重算「幾分鐘前」；手機實體因此不再提供 `connected` 屬性。
+- Added a Bluetooth signal sensor for each phone and a Wi-Fi signal sensor for the ESP32, in HA and on the web page.
+- A brief Bluetooth drop no longer resets the "x minutes ago" time in HA; the phone entity therefore no longer has a `connected` attribute.
+
 ## 0.7.2 — 2026-12-22
 
 - 修正 HA「上次啟動」每隔幾分鐘就多一筆活動紀錄；現在只有真的重開機才會更新。

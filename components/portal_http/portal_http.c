@@ -437,7 +437,8 @@ static cJSON *build_phone_list(const presence_snapshot_t *snapshot)
             !cJSON_AddBoolToObject(phone, "unpair_pending", (snapshot->forget_requested & (1U << i)) ||
                 (snapshot->core.config.forget_pending && !memcmp(snapshot->core.config.forget_address, identity->address, 6))) ||
             !cJSON_AddStringToObject(phone, "state", !link->known ? "unknown" : link->home ? "home" : "not_home") ||
-            !cJSON_AddNumberToObject(phone, "away_remaining_seconds", (double)remaining)) {
+            !cJSON_AddNumberToObject(phone, "away_remaining_seconds", (double)remaining) ||
+            (snapshot->rssi[i] && !cJSON_AddNumberToObject(phone, "rssi", snapshot->rssi[i]))) {
             cJSON_Delete(phone); cJSON_Delete(phones); return NULL;
         }
         cJSON_AddItemToArray(phones, phone);
@@ -511,7 +512,10 @@ static cJSON *build_status_response(void)
         }
     }
 
-    if (add_bool(runtime_json, "ap_started", runtime.ap_started) != ESP_OK ||
+    provisioning_wifi_snapshot_t wifi = {0};
+    (void)provisioning_runtime_get_wifi_snapshot(&wifi);
+    if ((wifi.connected && add_number(runtime_json, "wifi_rssi", wifi.rssi) != ESP_OK) ||
+        add_bool(runtime_json, "ap_started", runtime.ap_started) != ESP_OK ||
         add_bool(runtime_json, "sta_started", runtime.sta_started) != ESP_OK ||
         add_bool(runtime_json, "sta_connecting", runtime.sta_connecting) != ESP_OK ||
         add_bool(runtime_json, "sta_has_ip", runtime.sta_has_ip) != ESP_OK ||

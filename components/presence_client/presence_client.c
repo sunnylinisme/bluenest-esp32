@@ -66,7 +66,7 @@ typedef struct {
 } presence_event_t;
 
 /* One entry per live link, from connect until disconnect. */
-typedef struct { bool used, secured, name_done; uint16_t conn; uint8_t address[6]; uint64_t expires, sec_at; } link_t;
+typedef struct { bool used, secured, name_done; uint16_t conn; uint8_t address[6]; uint64_t expires, sec_at; int8_t rssi; } link_t;
 static link_t s_links[PRESENCE_MAX_PHONES];
 
 static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
@@ -431,6 +431,7 @@ static void presence_task(void *argument)
     uint64_t pressed_at = 0;
     bool fired = false;
     uint32_t seen_overflows = 0;
+    uint64_t rssi_at = 0;
     for (;;) {
         presence_event_t event;
         bool have_event = xQueueReceive(s_events, &event, pdMS_TO_TICKS(50)) == pdTRUE;
@@ -464,6 +465,16 @@ static void presence_task(void *argument)
             if (s_links[i].used && s_links[i].expires && now >= s_links[i].expires) {
                 (void)ble_gap_terminate(s_links[i].conn, BLE_ERR_REM_USER_CONN_TERM);
                 s_links[i].expires = now + 5000;
+            }
+        }
+        if (now >= rssi_at) {
+            rssi_at = now + 5000;
+            for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
+                int8_t rssi;
+                if (!s_links[i].used || !s_links[i].secured ||
+                    ble_gap_conn_rssi(s_links[i].conn, &rssi) != 0 || rssi >= 0) continue;
+                /* Smoothed: single readings jump by several dB. */
+                s_links[i].rssi = s_links[i].rssi ? (int8_t)((3 * s_links[i].rssi + rssi) / 4) : rssi;
             }
         }
         if (s_synced && !s_adv_configured) configure_advertising();
@@ -600,6 +611,10 @@ void presence_client_snapshot(presence_snapshot_t *out)
     out->store_error = s_store_error;
     out->forget_requested = s_forget_requested;
     out->forget_error = s_forget_error;
+    for (int i = 0; i < PRESENCE_MAX_PHONES; ++i) {
+        int slot = s_links[i].used && s_links[i].secured ? presence_core_find(&s_core, s_links[i].address) : -1;
+        if (slot >= 0) out->rssi[slot] = s_links[i].rssi;
+    }
     unlock();
 }
 
